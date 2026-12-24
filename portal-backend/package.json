@@ -1,0 +1,14 @@
+{
+  "name": "kendra-voucher-wifi-backend",
+  "version": "1.0.0",
+  "description": "TP-Link Omada External Portal Server with Pause/Resume time extension, multi-theme switcher, strict 1-MAC holiday gifts, and Admin panel.",
+  "type": "module",
+  "private": true,
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "scripts": {
+    "start": "node server.js",
+    "test": "node test.js"
+  }
+}

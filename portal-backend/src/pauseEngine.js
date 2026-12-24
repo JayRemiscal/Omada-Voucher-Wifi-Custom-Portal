@@ -1,0 +1,793 @@
+import { execFile } from 'node:child_process';
+import crypto from 'node:crypto';
+import { getSettings } from './db.js';
+
+/**
+ * Normalize MAC address into Omada's canonical uppercase hyphen format: AA-BB-CC-DD-EE-FF
+ */
+export function normalizeMac(raw) {
+  if (!raw || typeof raw !== 'string') return '';
+  const hex = raw.replace(/[^a-fA-F0-9]/g, '').toUpperCase();
+  if (hex.length !== 12) return '';
+  return hex.match(/.{2}/g).join('-');
+}
+
+export function formatDuration(totalSeconds) {
+  const s = Math.max(0, Math.floor(totalSeconds || 0));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const sec = s % 60;
+  if (h > 0) return `${h}h ${m}m ${sec}s`;
+  if (m > 0) return `${m}m ${sec}s`;
+  return `${sec}s`;
+}
+
+function isPastValidDate(validUntil) {
+  if (!validUntil) return false;
+  const parts = String(validUntil).split('-').map(Number);
+  if (parts.length !== 3 || parts.some(Number.isNaN)) return false;
+  const endOfDay = new Date(parts[0], parts[1] - 1, parts[2], 23, 59, 59, 999).getTime();
+  return Date.now() > endOfDay;
+}
+
+export class PauseEngine {
+  constructor(db, omadaClient) {
+    this.db = db;
+    this.omada = omadaClient;
+    this.activeLocks = new Set();
+  }
+
+  async withLock(key, fn) {
+    if (this.activeLocks.has(key)) {
+      throw Object.assign(new Error('Another request is already in progress. Please wait a moment.'), { statusCode: 429 });
+    }
+    this.activeLocks.add(key);
+    try {
+      return await fn();
+    } finally {
+      this.activeLocks.delete(key);
+    }
+  }
+
+  /**
+   * Sweep expired active sessions (and over-held paused sessions if max_pause_hold_days > 0).
+   */
+  expireStaleSessions(now = Date.now()) {
+    const expiredActive = this.db
+      .prepare(`SELECT code, assigned_mac FROM vouchers WHERE status = 'active' AND expires_at IS NOT NULL AND expires_at <= ?`)
+      .all(now);
+
+    const settings = getSettings(this.db);
+    let expiredPaused = [];
+    if (settings.maxPauseHoldDays > 0) {
+      const cutoff = now - settings.maxPauseHoldDays * 86400 * 1000;
+      expiredPaused = this.db
+        .prepare(`SELECT code, assigned_mac FROM vouchers WHERE status = 'paused' AND paused_at IS NOT NULL AND paused_at <= ?`)
+        .all(cutoff);
+    }
+
+    if (!expiredActive.length && !expiredPaused.length) return 0;
+
+    const markExpired = this.db.prepare(
+      `UPDATE vouchers SET status = 'expired', remaining_seconds = 0, paused_at = NULL WHERE code = ?`
+    );
+    const logExpire = this.db.prepare(`
+      INSERT INTO pause_logs (voucher_code, client_mac, action, paused_duration_seconds, added_seconds, remaining_seconds, new_expires_at, created_at)
+      VALUES (?, ?, ?, 0, 0, 0, NULL, ?)
+    `);
+
+    for (const row of expiredActive) {
+      markExpired.run(row.code);
+      logExpire.run(row.code, row.assigned_mac || 'UNKNOWN', 'expire', now);
+    }
+    for (const row of expiredPaused) {
+      markExpired.run(row.code);
+      logExpire.run(row.code, row.assigned_mac || 'UNKNOWN', 'pause_expire', now);
+    }
+    return expiredActive.length + expiredPaused.length;
+  }
+
+  /**
+   * Look up an active/paused clientMac by their last seen LAN IP (for clean revisits).
+   */
+  findMacByClientIp(rawIp) {
+    const ip = String(rawIp || '').replace(/^::ffff:/, '').trim();
+    if (!ip || ip === '127.0.0.1' || ip === '::1') return '';
+    this.expireStaleSessions();
+    const row = this.db
+      .prepare(`
+        SELECT assigned_mac FROM vouchers
+        WHERE last_ip = ? AND status IN ('active', 'paused') AND assigned_mac IS NOT NULL
+        ORDER BY activated_at DESC
+        LIMIT 1
+      `)
+      .get(ip);
+    return row ? row.assigned_mac : '';
+  }
+
+  /**
+   * Record latest LAN IP for a known MAC so cross-browser revisits (e.g. WebView -> Chrome) work instantly.
+   */
+  touchClientIp(clientMac, rawIp) {
+    const mac = normalizeMac(clientMac);
+    const ip = String(rawIp || '').replace(/^::ffff:/, '').trim();
+    if (!mac || !ip || ip === '127.0.0.1' || ip === '::1') return;
+    this.db
+      .prepare(`UPDATE vouchers SET last_ip = ? WHERE assigned_mac = ? AND status IN ('active', 'paused')`)
+      .run(ip, mac);
+  }
+
+  /**
+   * Look up a LAN client's hardware MAC address directly from the host OS ARP table.
+   * Note: On Windows, `arp -a` must be called with NO IP argument (passing an IP on
+   * Windows filters by local interface IP rather than remote peer IP).
+   */
+  lookupMacFromArp(rawIp) {
+    const ip = String(rawIp || '').replace(/^::ffff:/, '').trim();
+    if (!/^\d{1,3}(\.\d{1,3}){3}$/.test(ip) || ip === '127.0.0.1') {
+      return Promise.resolve('');
+    }
+    const args = process.platform === 'win32' ? ['-a'] : ['-n', ip];
+    return new Promise((resolve) => {
+      execFile('arp', args, { timeout: 2000 }, (err, stdout) => {
+        if (err || !stdout) return resolve('');
+        const escaped = ip.replace(/\./g, '\\.');
+        const lineRe = new RegExp(`(?:^|\\s|\\()${escaped}(?:\\)|\\s)[^\\r\\n]*?([0-9a-fA-F]{2}[:-](?:[0-9a-fA-F]{2}[:-]){4}[0-9a-fA-F]{2})`, 'm');
+        const match = stdout.match(lineRe);
+        if (!match) return resolve('');
+        const mac = normalizeMac(match[1]);
+        if (mac) this.touchClientIp(mac, ip);
+        resolve(mac);
+      });
+    });
+  }
+
+  /**
+   * Build live session snapshot for a clientMac.
+   */
+  getClientSession(clientMac) {
+    const mac = normalizeMac(clientMac);
+    if (!mac) return null;
+
+    const now = Date.now();
+    this.expireStaleSessions(now);
+
+    const row = this.db
+      .prepare(`
+        SELECT * FROM vouchers
+        WHERE assigned_mac = ? AND status IN ('active', 'paused')
+        ORDER BY activated_at DESC
+        LIMIT 1
+      `)
+      .get(mac);
+
+    if (!row) return null;
+
+    const settings = getSettings(this.db);
+
+    if (row.status === 'active') {
+      const remainingMs = Math.max(0, (row.expires_at || 0) - now);
+      if (remainingMs <= 0) {
+        this.db.prepare(`UPDATE vouchers SET status = 'expired', remaining_seconds = 0 WHERE code = ?`).run(row.code);
+        return null;
+      }
+      return {
+        code: row.code,
+        status: 'active',
+        clientMac: mac,
+        isGift: Boolean(row.is_gift),
+        note: row.note,
+        pricePhp: row.price_php,
+        durationSeconds: row.duration_seconds,
+        remainingSeconds: Math.ceil(remainingMs / 1000),
+        activatedAt: row.activated_at,
+        expiresAt: row.expires_at,
+        pausedAt: null,
+        pausedForSeconds: 0,
+        totalPausedSeconds: row.total_paused_seconds,
+        pauseCount: row.pause_count,
+        maxPausesPerVoucher: settings.maxPausesPerVoucher,
+        serverTime: now
+      };
+    }
+
+    // status === 'paused'
+    const pausedForSeconds = row.paused_at ? Math.max(0, Math.floor((now - row.paused_at) / 1000)) : 0;
+    return {
+      code: row.code,
+      status: 'paused',
+      clientMac: mac,
+      isGift: Boolean(row.is_gift),
+      note: row.note,
+      pricePhp: row.price_php,
+      durationSeconds: row.duration_seconds,
+      remainingSeconds: row.remaining_seconds,
+      activatedAt: row.activated_at,
+      expiresAt: row.expires_at,
+      pausedAt: row.paused_at,
+      pausedForSeconds,
+      projectedExpiresAt: (row.expires_at || now) + pausedForSeconds * 1000,
+      totalPausedSeconds: row.total_paused_seconds,
+      pauseCount: row.pause_count,
+      maxPausesPerVoucher: settings.maxPausesPerVoucher,
+      serverTime: now
+    };
+  }
+
+  /**
+   * Activate a voucher (or seamlessly resume/re-auth if already bound to this MAC).
+   */
+  async redeemVoucher(rawCode, ctx) {
+    const code = String(rawCode || '').trim();
+    const mac = normalizeMac(ctx.clientMac);
+    if (!code) throw Object.assign(new Error('Please enter your voucher code.'), { statusCode: 400 });
+    if (!mac) throw Object.assign(new Error('Missing or invalid client MAC address.'), { statusCode: 400 });
+
+    return this.withLock(`mac:${mac}`, async () => {
+      const now = Date.now();
+      this.expireStaleSessions(now);
+
+      // Exact match first, then case-insensitive match for human-typed demo/paid codes
+      let voucher = this.db.prepare('SELECT * FROM vouchers WHERE code = ?').get(code);
+      if (!voucher) {
+        voucher = this.db.prepare('SELECT * FROM vouchers WHERE UPPER(code) = UPPER(?)').get(code);
+      }
+      if (!voucher) {
+        throw Object.assign(new Error('Voucher code is incorrect.'), { statusCode: 404 });
+      }
+      if (voucher.valid_until && isPastValidDate(voucher.valid_until)) {
+        this.db.prepare(`UPDATE vouchers SET status = 'expired', remaining_seconds = 0 WHERE code = ?`).run(voucher.code);
+        throw Object.assign(new Error('This voucher has expired.'), { statusCode: 410 });
+      }
+      if (voucher.status === 'expired') {
+        throw Object.assign(new Error('This voucher has already expired.'), { statusCode: 410 });
+      }
+
+      // Check single-device ownership lock
+      if (voucher.assigned_mac && voucher.assigned_mac !== mac) {
+        throw Object.assign(new Error('This voucher is already bound to another device.'), { statusCode: 403 });
+      }
+
+      // If this MAC already owns this voucher and it's paused -> resume it (adds paused time back!)
+      if (voucher.status === 'paused' && voucher.assigned_mac === mac) {
+        return this._resumeSessionUnlocked({ ...ctx, clientMac: mac });
+      }
+
+      // If this MAC already owns this voucher and it's active -> re-authorize remaining time
+      if (voucher.status === 'active' && voucher.assigned_mac === mac) {
+        const remainingSeconds = Math.max(1, Math.ceil(((voucher.expires_at || 0) - now) / 1000));
+        this.saveClientContext(voucher.code, ctx);
+        const omadaRes = await this.omada.authorizeClient({ ...ctx, clientMac: mac }, remainingSeconds);
+        return {
+          action: 'reauthorized',
+          message: 'Welcome back! Your active session has been reconnected.',
+          session: this.getClientSession(mac),
+          omada: omadaRes
+        };
+      }
+
+      // Check if this device already has a DIFFERENT active or paused voucher
+      const existing = this.getClientSession(mac);
+      if (existing && existing.code !== voucher.code) {
+        throw Object.assign(
+          new Error(`You already have an ${existing.status} voucher (${existing.code}). Finish or resume it first.`),
+          { statusCode: 409 }
+        );
+      }
+
+      // Guard against two different devices racing to redeem the exact same unused voucher
+      return this.withLock(`code:${voucher.code}`, async () => {
+        const remainingSeconds = voucher.duration_seconds;
+        const expiresAt = now + remainingSeconds * 1000;
+
+        // Authorize on Omada first so we don't burn a voucher if Omada fails
+        const omadaRes = await this.omada.authorizeClient({ ...ctx, clientMac: mac }, remainingSeconds);
+
+        const upd = this.db.prepare(`
+          UPDATE vouchers
+          SET status = 'active',
+              assigned_mac = ?,
+              last_ip = COALESCE(?, last_ip),
+              ap_mac = COALESCE(?, ap_mac),
+              gateway_mac = COALESCE(?, gateway_mac),
+              ssid_name = COALESCE(?, ssid_name),
+              radio_id = COALESCE(?, radio_id),
+              vid = COALESCE(?, vid),
+              site = COALESCE(?, site),
+              activated_at = ?,
+              expires_at = ?,
+              paused_at = NULL,
+              remaining_seconds = ?
+          WHERE code = ? AND status = 'unused' AND (assigned_mac IS NULL OR assigned_mac = ?)
+        `).run(
+          mac,
+          ctx.clientIp || null,
+          ctx.apMac || null,
+          ctx.gatewayMac || null,
+          ctx.ssidName || null,
+          ctx.radioId !== undefined && ctx.radioId !== '' ? Number(ctx.radioId) : null,
+          ctx.vid !== undefined && ctx.vid !== '' ? Number(ctx.vid) : null,
+          ctx.site || null,
+          now,
+          expiresAt,
+          remainingSeconds,
+          voucher.code,
+          mac
+        );
+
+        if (upd.changes !== 1) {
+          throw Object.assign(new Error('This voucher was already claimed by another device.'), { statusCode: 409 });
+        }
+
+        this.db.prepare(`
+          INSERT INTO pause_logs (voucher_code, client_mac, action, paused_duration_seconds, added_seconds, remaining_seconds, new_expires_at, created_at)
+          VALUES (?, ?, 'activate', 0, 0, ?, ?, ?)
+        `).run(voucher.code, mac, remainingSeconds, expiresAt, now);
+
+        return {
+          action: 'activated',
+          message: `Connected! ${formatDuration(remainingSeconds)} Wi-Fi activated.`,
+          session: this.getClientSession(mac),
+          omada: omadaRes
+        };
+      });
+    });
+  }
+
+  /**
+   * Pause an active session:
+   * - Records pausedAt + exact remainingSeconds
+   * - Unauthorizes client on Omada so internet stops while paused
+   */
+  async pauseSession(ctx) {
+    const mac = normalizeMac(ctx.clientMac);
+    if (!mac) throw Object.assign(new Error('Missing or invalid client MAC address.'), { statusCode: 400 });
+    return this.withLock(`mac:${mac}`, () => this._pauseSessionUnlocked({ ...ctx, clientMac: mac }));
+  }
+
+  async _pauseSessionUnlocked(ctx) {
+    const mac = ctx.clientMac;
+    const now = Date.now();
+    this.expireStaleSessions(now);
+
+    const voucher = this.db
+      .prepare(`SELECT * FROM vouchers WHERE assigned_mac = ? AND status = 'active' ORDER BY activated_at DESC LIMIT 1`)
+      .get(mac);
+
+    if (!voucher) {
+      throw Object.assign(new Error('No active Wi-Fi session found to pause.'), { statusCode: 404 });
+    }
+
+    const settings = getSettings(this.db);
+    if (settings.maxPausesPerVoucher > 0 && voucher.pause_count >= settings.maxPausesPerVoucher) {
+      throw Object.assign(
+        new Error(`Maximum pause limit (${settings.maxPausesPerVoucher}) reached for this voucher.`),
+        { statusCode: 403 }
+      );
+    }
+
+    const remainingMs = (voucher.expires_at || 0) - now;
+    if (remainingMs <= 1000) {
+      this.db.prepare(`UPDATE vouchers SET status = 'expired', remaining_seconds = 0 WHERE code = ?`).run(voucher.code);
+      throw Object.assign(new Error('Your voucher time has already expired.'), { statusCode: 410 });
+    }
+
+    const remainingSeconds = Math.ceil(remainingMs / 1000);
+    const omadaCtx = this.mergeStoredContext(voucher, { ...ctx, clientMac: mac });
+
+    // Unauthorize on Omada so internet is paused immediately
+    const omadaRes = await this.omada.unauthorizeClient(omadaCtx);
+
+    const upd = this.db.prepare(`
+      UPDATE vouchers
+      SET status = 'paused',
+          last_ip = COALESCE(?, last_ip),
+          paused_at = ?,
+          remaining_seconds = ?,
+          pause_count = pause_count + 1
+      WHERE code = ? AND status = 'active'
+    `).run(ctx.clientIp || null, now, remainingSeconds, voucher.code);
+
+    if (upd.changes !== 1) {
+      throw Object.assign(new Error('Session state changed while pausing. Please refresh.'), { statusCode: 409 });
+    }
+
+    this.db.prepare(`
+      INSERT INTO pause_logs (voucher_code, client_mac, action, paused_duration_seconds, added_seconds, remaining_seconds, new_expires_at, created_at)
+      VALUES (?, ?, 'pause', 0, 0, ?, ?, ?)
+    `).run(voucher.code, mac, remainingSeconds, voucher.expires_at, now);
+
+    return {
+      action: 'paused',
+      message: `Time paused with ${formatDuration(remainingSeconds)} remaining.`,
+      session: this.getClientSession(mac),
+      omada: omadaRes
+    };
+  }
+
+  /**
+   * Resume a paused session:
+   * - Calculates exact pausedDurationMs = now - paused_at
+   * - Adds pausedDurationMs directly onto expires_at (newExpiresAt = expires_at + pausedDurationMs)
+   * - Re-authorizes client on Omada for their restored remaining time!
+   */
+  async resumeSession(ctx) {
+    const mac = normalizeMac(ctx.clientMac);
+    if (!mac) throw Object.assign(new Error('Missing or invalid client MAC address.'), { statusCode: 400 });
+    return this.withLock(`mac:${mac}`, () => this._resumeSessionUnlocked({ ...ctx, clientMac: mac }));
+  }
+
+  async _resumeSessionUnlocked(ctx) {
+    const mac = ctx.clientMac;
+    const now = Date.now();
+    const voucher = this.db
+      .prepare(`SELECT * FROM vouchers WHERE assigned_mac = ? AND status = 'paused' ORDER BY activated_at DESC LIMIT 1`)
+      .get(mac);
+
+    if (!voucher) {
+      throw Object.assign(new Error('No paused Wi-Fi session found to resume.'), { statusCode: 404 });
+    }
+
+    if (voucher.valid_until && isPastValidDate(voucher.valid_until)) {
+      this.db.prepare(`UPDATE vouchers SET status = 'expired', remaining_seconds = 0 WHERE code = ?`).run(voucher.code);
+      throw Object.assign(new Error('This voucher validity window has ended.'), { statusCode: 410 });
+    }
+
+    const pausedAt = voucher.paused_at || now;
+    const pausedDurationMs = Math.max(0, now - pausedAt);
+    const settings = getSettings(this.db);
+    if (settings.maxPauseHoldDays > 0 && pausedDurationMs > settings.maxPauseHoldDays * 86400 * 1000) {
+      this.db.prepare(`UPDATE vouchers SET status = 'expired', remaining_seconds = 0, paused_at = NULL WHERE code = ?`).run(voucher.code);
+      this.db.prepare(`
+        INSERT INTO pause_logs (voucher_code, client_mac, action, paused_duration_seconds, added_seconds, remaining_seconds, new_expires_at, created_at)
+        VALUES (?, ?, 'pause_expire', ?, 0, 0, NULL, ?)
+      `).run(voucher.code, mac, Math.floor(pausedDurationMs / 1000), now);
+      throw Object.assign(
+        new Error(`This voucher expired because it stayed paused for over ${settings.maxPauseHoldDays} day(s).`),
+        { statusCode: 410 }
+      );
+    }
+    const addedSeconds = Math.floor(pausedDurationMs / 1000);
+
+    // Core mechanic: add exact paused duration onto original expiration timestamp!
+    const oldExpiresAt = voucher.expires_at || (pausedAt + voucher.remaining_seconds * 1000);
+    const newExpiresAt = oldExpiresAt + pausedDurationMs;
+    const remainingSeconds = Math.max(1, Math.ceil((newExpiresAt - now) / 1000));
+
+    const omadaCtx = this.mergeStoredContext(voucher, { ...ctx, clientMac: mac });
+    const omadaRes = await this.omada.authorizeClient(omadaCtx, remainingSeconds);
+
+    const upd = this.db.prepare(`
+      UPDATE vouchers
+      SET status = 'active',
+          last_ip = COALESCE(?, last_ip),
+          expires_at = ?,
+          paused_at = NULL,
+          remaining_seconds = ?,
+          total_paused_seconds = total_paused_seconds + ?
+      WHERE code = ? AND status = 'paused'
+    `).run(ctx.clientIp || null, newExpiresAt, remainingSeconds, addedSeconds, voucher.code);
+
+    if (upd.changes !== 1) {
+      throw Object.assign(new Error('Session state changed while resuming. Please refresh.'), { statusCode: 409 });
+    }
+
+    this.db.prepare(`
+      INSERT INTO pause_logs (voucher_code, client_mac, action, paused_duration_seconds, added_seconds, remaining_seconds, new_expires_at, created_at)
+      VALUES (?, ?, 'resume', ?, ?, ?, ?, ?)
+    `).run(voucher.code, mac, addedSeconds, addedSeconds, remainingSeconds, newExpiresAt, now);
+
+    return {
+      action: 'resumed',
+      addedSeconds,
+      pausedDurationSeconds: addedSeconds,
+      newExpiresAt,
+      message: 'Resumed! Your Wi-Fi session is active again.',
+      session: this.getClientSession(mac),
+      omada: omadaRes
+    };
+  }
+
+  /**
+   * Top-Up / Stack a new unused voucher directly onto an active or paused session
+   * so customers don't have to wait until 00:00:00 before adding more time.
+   */
+  async topUpVoucher(rawCode, ctx) {
+    const code = String(rawCode || '').trim();
+    const mac = normalizeMac(ctx.clientMac);
+    if (!code) throw Object.assign(new Error('Please enter a voucher code to add.'), { statusCode: 400 });
+    if (!mac) throw Object.assign(new Error('Missing or invalid client MAC address.'), { statusCode: 400 });
+
+    const existingSession = this.getClientSession(mac);
+    if (!existingSession) {
+      return this.redeemVoucher(code, ctx);
+    }
+
+    return this.withLock(`mac:${mac}`, async () => {
+      const now = Date.now();
+      this.expireStaleSessions(now);
+
+      const current = this.db
+        .prepare(`SELECT * FROM vouchers WHERE assigned_mac = ? AND status IN ('active', 'paused') ORDER BY activated_at DESC LIMIT 1`)
+        .get(mac);
+      if (!current) {
+        throw Object.assign(new Error('Your previous session expired. Please connect with your new voucher normally.'), { statusCode: 409 });
+      }
+
+      let topup = this.db.prepare('SELECT * FROM vouchers WHERE code = ?').get(code);
+      if (!topup) {
+        topup = this.db.prepare('SELECT * FROM vouchers WHERE UPPER(code) = UPPER(?)').get(code);
+      }
+      if (!topup) {
+        throw Object.assign(new Error('Voucher code is incorrect.'), { statusCode: 404 });
+      }
+      if (topup.code === current.code) {
+        throw Object.assign(new Error('This voucher is already active on your device.'), { statusCode: 409 });
+      }
+      if (topup.valid_until && isPastValidDate(topup.valid_until)) {
+        this.db.prepare(`UPDATE vouchers SET status = 'expired', remaining_seconds = 0 WHERE code = ?`).run(topup.code);
+        throw Object.assign(new Error('This voucher has expired.'), { statusCode: 410 });
+      }
+      if (topup.status !== 'unused') {
+        throw Object.assign(new Error('This voucher has already been used.'), { statusCode: 409 });
+      }
+      if (topup.assigned_mac && topup.assigned_mac !== mac) {
+        throw Object.assign(new Error('This voucher is reserved for another device.'), { statusCode: 403 });
+      }
+
+      return this.withLock(`code:${topup.code}`, async () => {
+        const addedSeconds = topup.duration_seconds;
+        const addedMs = addedSeconds * 1000;
+        let newExpiresAt;
+        let newRemainingSeconds;
+        let omadaRes = null;
+
+        if (current.status === 'active') {
+          const baseExp = Math.max(now, current.expires_at || now);
+          newExpiresAt = baseExp + addedMs;
+          newRemainingSeconds = Math.max(1, Math.ceil((newExpiresAt - now) / 1000));
+          const omadaCtx = this.mergeStoredContext(current, { ...ctx, clientMac: mac });
+          omadaRes = await this.omada.authorizeClient(omadaCtx, newRemainingSeconds);
+        } else {
+          // Currently paused: extend saved remaining time without unpausing
+          newRemainingSeconds = (current.remaining_seconds || 0) + addedSeconds;
+          newExpiresAt = (current.expires_at || (now + (current.remaining_seconds || 0) * 1000)) + addedMs;
+        }
+
+        this.db.exec('BEGIN IMMEDIATE');
+        try {
+          const consume = this.db.prepare(`
+            UPDATE vouchers
+            SET status = 'expired',
+                assigned_mac = ?,
+                last_ip = COALESCE(?, last_ip),
+                activated_at = ?,
+                expires_at = ?,
+                remaining_seconds = 0,
+                note = CASE WHEN note = '' THEN ? ELSE note || ' · ' || ? END
+            WHERE code = ? AND status = 'unused' AND (assigned_mac IS NULL OR assigned_mac = ?)
+          `).run(
+            mac,
+            ctx.clientIp || null,
+            now,
+            now,
+            `Stacked onto ${current.code}`,
+            `Stacked onto ${current.code}`,
+            topup.code,
+            mac
+          );
+
+          if (consume.changes !== 1) {
+            this.db.exec('ROLLBACK');
+            throw Object.assign(new Error('This voucher was already used.'), { statusCode: 409 });
+          }
+
+          this.db.prepare(`
+            UPDATE vouchers
+            SET duration_seconds = duration_seconds + ?,
+                remaining_seconds = ?,
+                expires_at = ?,
+                last_ip = COALESCE(?, last_ip)
+            WHERE code = ?
+          `).run(addedSeconds, newRemainingSeconds, newExpiresAt, ctx.clientIp || null, current.code);
+
+          this.db.prepare(`
+            INSERT INTO pause_logs (voucher_code, client_mac, action, paused_duration_seconds, added_seconds, remaining_seconds, new_expires_at, created_at)
+            VALUES (?, ?, 'topup', 0, ?, ?, ?, ?)
+          `).run(`${current.code}+${topup.code}`, mac, addedSeconds, newRemainingSeconds, newExpiresAt, now);
+
+          this.db.exec('COMMIT');
+        } catch (err) {
+          try { this.db.exec('ROLLBACK'); } catch {}
+          throw err;
+        }
+
+        return {
+          action: 'topup',
+          stackedCode: topup.code,
+          addedSeconds,
+          message: `Added ${formatDuration(addedSeconds)} to your remaining Wi-Fi time!`,
+          session: this.getClientSession(mac),
+          omada: omadaRes
+        };
+      });
+    });
+  }
+
+  /**
+   * Strict 1-MAC = 1-Gift voucher dispenser (backed by SQLite UNIQUE constraint).
+   */
+  getGiftStatus(clientMac) {
+    const settings = getSettings(this.db);
+    const mac = normalizeMac(clientMac);
+    const expired = isPastValidDate(settings.giftValidUntil);
+    const availableCount = this.db
+      .prepare(`SELECT COUNT(*) AS n FROM vouchers WHERE is_gift = 1 AND status = 'unused' AND assigned_mac IS NULL`)
+      .get().n;
+
+    let claimed = null;
+    if (mac) {
+      claimed = this.db.prepare('SELECT voucher_code, claimed_at FROM gift_claims WHERE client_mac = ?').get(mac);
+    }
+
+    return {
+      enabled: settings.giftEnabled && !expired && availableCount > 0 && !claimed,
+      giftEnabledSetting: settings.giftEnabled,
+      expired,
+      validUntil: settings.giftValidUntil,
+      label: settings.giftLabel,
+      availableCount,
+      alreadyClaimed: Boolean(claimed),
+      claimedCode: claimed ? claimed.voucher_code : null
+    };
+  }
+
+  claimGift(clientMac) {
+    const settings = getSettings(this.db);
+    const mac = normalizeMac(clientMac);
+    if (!mac) throw Object.assign(new Error('Missing or invalid client MAC address.'), { statusCode: 400 });
+    if (!settings.giftEnabled) throw Object.assign(new Error('Holiday gift promo is currently disabled.'), { statusCode: 403 });
+    if (isPastValidDate(settings.giftValidUntil)) {
+      throw Object.assign(new Error('The holiday gift promo has ended.'), { statusCode: 410 });
+    }
+
+    // Strict 1-MAC = 1-Gift check
+    const existing = this.db.prepare('SELECT voucher_code, claimed_at FROM gift_claims WHERE client_mac = ?').get(mac);
+    if (existing) {
+      return {
+        alreadyClaimed: true,
+        code: existing.voucher_code,
+        label: settings.giftLabel,
+        validUntil: settings.giftValidUntil,
+        message: 'You already claimed your 1 holiday gift for this device.'
+      };
+    }
+
+    // Atomically reserve 1 unused gift voucher for this MAC
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const nextGift = this.db
+        .prepare(`SELECT code, duration_seconds FROM vouchers WHERE is_gift = 1 AND status = 'unused' AND assigned_mac IS NULL ORDER BY created_at ASC, code ASC LIMIT 1`)
+        .get();
+
+      if (!nextGift) {
+        this.db.exec('ROLLBACK');
+        throw Object.assign(new Error('All holiday gift vouchers have been claimed! Happy Holidays!'), { statusCode: 410 });
+      }
+
+      const now = Date.now();
+      this.db.prepare('INSERT INTO gift_claims (client_mac, voucher_code, claimed_at) VALUES (?, ?, ?)').run(mac, nextGift.code, now);
+      this.db.prepare('UPDATE vouchers SET assigned_mac = ? WHERE code = ?').run(mac, nextGift.code);
+      this.db.exec('COMMIT');
+
+      return {
+        alreadyClaimed: false,
+        code: nextGift.code,
+        durationSeconds: nextGift.duration_seconds,
+        label: settings.giftLabel,
+        validUntil: settings.giftValidUntil,
+        message: 'Congratulations! Here is your exclusive holiday gift voucher.'
+      };
+    } catch (err) {
+      try { this.db.exec('ROLLBACK'); } catch {}
+      throw err;
+    }
+  }
+
+  /**
+   * Generate a batch of unique voucher codes for Bahay Ni Kendra.
+   */
+  generateVouchers({ count = 10, durationMinutes = 300, pricePhp = 5, note = '', isGift = false, validUntil = null, prefix = '' }) {
+    const qty = Math.min(Math.max(1, Number(count) || 1), 100);
+    const durationSeconds = Math.max(60, Math.round((Number(durationMinutes) || 60) * 60));
+    const price = Math.max(0, Number(pricePhp) || 0);
+    const cleanPrefix = String(prefix || '').replace(/[^A-Za-z0-9]/g, '').toUpperCase().slice(0, 4);
+    const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+
+    const insert = this.db.prepare(`
+      INSERT INTO vouchers (code, duration_seconds, price_php, note, is_gift, status, remaining_seconds, valid_until, created_at)
+      VALUES (?, ?, ?, ?, ?, 'unused', ?, ?, ?)
+    `);
+
+    const created = [];
+    const now = Date.now();
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      while (created.length < qty) {
+        const bytes = crypto.randomBytes(8);
+        let rand = '';
+        for (let i = 0; i < (cleanPrefix ? 6 : 8); i++) {
+          rand += alphabet[bytes[i] % alphabet.length];
+        }
+        const code = cleanPrefix + rand;
+        const exists = this.db.prepare('SELECT 1 FROM vouchers WHERE code = ?').get(code);
+        if (exists) continue;
+        insert.run(code, durationSeconds, price, note || `${Math.round(durationSeconds / 60)} mins`, isGift ? 1 : 0, durationSeconds, validUntil || null, now);
+        created.push({ code, durationSeconds, pricePhp: price, isGift: Boolean(isGift) });
+      }
+      this.db.exec('COMMIT');
+    } catch (err) {
+      try { this.db.exec('ROLLBACK'); } catch {}
+      throw err;
+    }
+    return created;
+  }
+
+  async adminRevokeVoucher(code) {
+    const voucher = this.db.prepare('SELECT * FROM vouchers WHERE code = ?').get(code);
+    if (!voucher) throw Object.assign(new Error('Voucher not found.'), { statusCode: 404 });
+
+    if (voucher.assigned_mac && voucher.status === 'active') {
+      try {
+        await this.omada.unauthorizeClient(this.mergeStoredContext(voucher, { clientMac: voucher.assigned_mac }));
+      } catch {
+        // Still mark expired in DB
+      }
+    }
+
+    const now = Date.now();
+    this.db.prepare(`UPDATE vouchers SET status = 'expired', remaining_seconds = 0, paused_at = NULL WHERE code = ?`).run(code);
+    if (voucher.assigned_mac) {
+      this.db.prepare(`
+        INSERT INTO pause_logs (voucher_code, client_mac, action, paused_duration_seconds, added_seconds, remaining_seconds, new_expires_at, created_at)
+        VALUES (?, ?, 'revoke', 0, 0, 0, NULL, ?)
+      `).run(code, voucher.assigned_mac, now);
+    }
+    return { ok: true, code };
+  }
+
+  saveClientContext(code, ctx) {
+    this.db.prepare(`
+      UPDATE vouchers
+      SET last_ip = COALESCE(?, last_ip),
+          ap_mac = COALESCE(?, ap_mac),
+          gateway_mac = COALESCE(?, gateway_mac),
+          ssid_name = COALESCE(?, ssid_name),
+          radio_id = COALESCE(?, radio_id),
+          vid = COALESCE(?, vid),
+          site = COALESCE(?, site)
+      WHERE code = ?
+    `).run(
+      ctx.clientIp || null,
+      ctx.apMac || null,
+      ctx.gatewayMac || null,
+      ctx.ssidName || null,
+      ctx.radioId !== undefined && ctx.radioId !== '' ? Number(ctx.radioId) : null,
+      ctx.vid !== undefined && ctx.vid !== '' ? Number(ctx.vid) : null,
+      ctx.site || null,
+      code
+    );
+  }
+
+  mergeStoredContext(voucher, incoming) {
+    return {
+      clientMac: incoming.clientMac || voucher.assigned_mac,
+      apMac: incoming.apMac || voucher.ap_mac,
+      gatewayMac: incoming.gatewayMac || voucher.gateway_mac,
+      ssidName: incoming.ssidName || voucher.ssid_name,
+      radioId: incoming.radioId !== undefined && incoming.radioId !== '' ? incoming.radioId : voucher.radio_id,
+      vid: incoming.vid !== undefined && incoming.vid !== '' ? incoming.vid : voucher.vid,
+      site: incoming.site || voucher.site
+    };
+  }
+}

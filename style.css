@@ -1,0 +1,418 @@
+:root {
+  --pine: #124d3b;
+  --ink: #253f38;
+  --muted: #536660;
+  --cranberry: #c32934;
+  --paper: #fffcf4;
+  --line: #e7ddc8;
+  --village: url("img/christmas-village.jpg");
+}
+
+.hidden {
+  display: none !important;
+}
+
+.portal {
+  margin: 0;
+  min-height: 100vh;
+  min-height: 100svh;
+  display: flex;
+  flex-direction: column;
+  color: var(--ink);
+  background: #0a2048 var(--village) center 20% / 100% max(100%, 52vw) no-repeat;
+  font-family: "Segoe UI", system-ui, sans-serif;
+  text-align: center;
+}
+
+.welcome {
+  width: min(476px, 100% - 32px);
+  margin: auto;
+  padding: 40px 0 20px;
+}
+
+.icon {
+  width: 1.25em;
+  height: 1.25em;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  flex: none;
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  margin-bottom: 24px;
+  color: white;
+  font-size: 22px;
+  font-weight: 700;
+  letter-spacing: -.55px;
+  text-shadow: 0 2px 10px #001534;
+}
+
+.brand .icon {
+  width: 31px;
+  height: 31px;
+  stroke-width: 2.3;
+  filter: drop-shadow(0 2px 5px #001534);
+}
+
+.voucher-card, #help {
+  background: var(--paper);
+  border: 1px solid #ffe3a2;
+  border-radius: 26px;
+  box-shadow: 0 18px 60px #0016354a, 0 5px 14px #0015341a;
+  color: var(--ink);
+}
+
+.voucher-card {
+  padding: 24px 36px 12px;
+}
+
+.bells {
+  display: block;
+  margin: 0 auto 4px;
+  width: 144px;
+  height: auto;
+}
+
+h1, #help-title {
+  margin: 0;
+  font: bold 42px/1.12 Georgia, "Times New Roman", serif;
+  letter-spacing: -1.6px;
+  color: var(--pine);
+}
+
+.intro {
+  font-size: 16px;
+  margin: 9px 0 24px;
+  color: var(--muted);
+}
+
+#oper-hint {
+  color: #92202a;
+  background: #ffebe8;
+  padding: 10px 14px;
+  border-radius: 10px;
+  margin-bottom: 14px;
+  font-size: 14px;
+}
+
+#input-voucher {
+  position: relative;
+}
+
+#input-voucher .icon {
+  position: absolute;
+  top: 50%;
+  left: 18px;
+  transform: translateY(-50%) rotate(-14deg);
+  width: 23px;
+  height: 23px;
+  stroke-width: 1.7;
+  color: #687b73;
+  pointer-events: none;
+}
+
+#voucherCode, #button-login {
+  border-radius: 13px;
+  width: 100%;
+  min-height: 54px;
+  font-size: 17px;
+}
+
+#voucherCode {
+  padding: 12px 46px;
+  text-align: center;
+  letter-spacing: 1.3px;
+  color: var(--ink);
+  font-weight: 600;
+  background: #fff;
+  border: 1.5px solid #b8c8be;
+  box-shadow: 0 2px 4px #17412f08 inset;
+}
+
+#voucherCode::placeholder {
+  color: #66736e;
+  letter-spacing: .7px;
+  font-weight: 400;
+}
+
+:focus-visible {
+  outline: 3px solid #267663;
+  outline-offset: 3px;
+}
+
+#voucherCode:focus {
+  border-color: var(--pine);
+  outline: 3px solid #25705829;
+  outline-offset: 0;
+}
+
+button {
+  background: none;
+  border: 0;
+  padding: 0;
+  color: inherit;
+}
+
+#button-login {
+  display: block;
+  margin-top: 13px;
+  padding: 12px;
+  background: var(--cranberry);
+  color: white;
+  font-weight: 650;
+  border: 1px solid #ac222c;
+  box-shadow: 0 4px 10px #99192b24, inset 0 1px #ffffff29;
+  transition: background-color .15s;
+}
+
+#button-login:hover, #button-login:active {
+  background: #a21f2c;
+}
+
+.button-content, .location, .support, .support > * {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.button-content {
+  gap: 12px;
+}
+
+#button-login[aria-busy] .icon {
+  display: none;
+}
+
+.rates {
+  margin-top: 27px;
+}
+
+#rate-title {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  margin: 0 0 16px;
+  color: var(--pine);
+  font-size: 12px;
+  font-weight: 750;
+  text-transform: uppercase;
+  letter-spacing: 2px;
+}
+
+#rate-title::before, #rate-title::after {
+  content: "";
+  height: 10px;
+  flex: 1;
+  background: #cc9a46;
+  clip-path: polygon(0 45%, calc(100% - 9px) 45%, calc(100% - 5px) 0, 100% 50%,
+                     calc(100% - 5px) 100%, calc(100% - 9px) 55%, 0 55%);
+}
+
+#rate-title::after {
+  transform: rotate(180deg);
+}
+
+.rates dl {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  border-radius: 13px;
+  background: #eef3e9;
+  margin: 0;
+  padding: 16px 0;
+}
+
+.rates dl div {
+  display: flex;
+  flex-direction: column-reverse;
+  gap: 4px;
+}
+
+.rates dl div + div {
+  border-left: 1px solid #c6d6c8;
+}
+
+.rates dd {
+  font-size: 23px;
+  font-weight: 700;
+  letter-spacing: -.6px;
+  line-height: 1.1;
+  color: var(--pine);
+  margin: 0;
+}
+
+.rates dt {
+  font-weight: 500;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.location {
+  margin: 21px 0;
+  gap: 6px;
+  font-size: 15px;
+}
+
+.location .icon {
+  color: var(--cranberry);
+}
+
+.support {
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+
+.support > * {
+  color: var(--pine);
+  gap: 8px;
+  width: 50%;
+  min-height: 44px;
+  font-size: 14px;
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.support::before {
+  content: "";
+  position: absolute;
+  height: 18px;
+  border-left: 1px solid var(--line);
+}
+
+.support > *:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+footer {
+  padding: 0 0 20px;
+  color: #132a4f;
+  text-shadow: 0 1px 6px #fff;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+/* Help keeps the login and all four prices in reach on small screens. */
+#help {
+  text-align: left;
+  width: min(420px, 100% - 32px);
+  padding: 22px 26px;
+  margin: auto;
+}
+
+#help::backdrop {
+  background: #061631a8;
+}
+
+#help form {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 16px;
+}
+
+#help-title {
+  font-size: 30px;
+  letter-spacing: -.7px;
+}
+
+#help button {
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  background: #eef3e9;
+}
+
+details {
+  border-top: 1px solid var(--line);
+}
+
+summary {
+  padding: 15px 0;
+  font-weight: 600;
+}
+
+details p {
+  font-size: 15px;
+  color: var(--muted);
+}
+
+@media (max-height: 780px) {
+  .welcome { padding-top: 18px; }
+  .brand { margin-bottom: 14px; }
+  .bells { width: 116px; }
+  .voucher-card { padding-top: 16px; }
+  .intro { margin-bottom: 18px; }
+  .rates { margin-top: 22px; }
+  .location { margin: 16px 0; }
+  footer { padding-bottom: 12px; }
+}
+
+/* On portrait screens the village becomes an illustrated masthead. */
+@media (max-width: 760px), (max-aspect-ratio: 11/10) {
+  .portal {
+    background:
+      linear-gradient(transparent 46vw, #a2bce7 62vw, #dae6fa 100%),
+      var(--village) center top / 100% auto no-repeat #a2bce7;
+  }
+
+  .welcome {
+    margin: 0 auto;
+    padding-top: 0;
+  }
+
+  .brand {
+    height: min(42vw, 320px);
+    flex-direction: column;
+    gap: 4px;
+    margin: 0;
+    font-size: clamp(16px, 4.3vw, 24px);
+  }
+
+  footer { margin-top: auto; }
+}
+
+@media (max-width: 510px) {
+  .voucher-card { padding: 17px 5vw 9px; border-radius: 21px; }
+  .bells { width: 112px; }
+  h1 { font-size: clamp(27px, 8.6vw, 40px); letter-spacing: -1px; }
+  .intro { margin: 7px 0 19px; font-size: clamp(13px, 3.7vw, 16px); }
+  #voucherCode, #button-login { min-height: 51px; font-size: 16px; }
+  #input-voucher .icon { left: 14px; width: 20px; }
+  .rates { margin-top: 23px; }
+  .rates dl { padding: 14px 0; }
+  .rates dd { font-size: 20px; }
+  .rates dt { font-size: 12px; }
+  .location { font-size: 14px; margin: 17px 0; }
+  .support { padding-top: 6px; }
+  .support > * { font-size: 13px; gap: 6px; }
+}
+
+@media (max-width: 359px) {
+  .welcome { width: calc(100% - 20px); }
+  .voucher-card { padding-inline: 12px; }
+  .brand { font-size: 14px; }
+  .location { font-size: 13px; }
+}
+
+@media (orientation: landscape) and (max-height: 500px) {
+  .portal {
+    background: #0a2048 var(--village) center / 100% 100% no-repeat;
+  }
+
+  .welcome { width: min(406px, 100% - 32px); padding-top: 10px; }
+  .brand { height: auto; flex-direction: row; gap: 8px; margin-bottom: 10px; font-size: 16px; }
+  .brand .icon { width: 23px; height: 23px; }
+  .voucher-card { padding: 12px 24px 8px; }
+  .bells { width: 84px; }
+  h1 { font-size: 32px; }
+  .intro { margin: 4px 0 12px; font-size: 14px; }
+  #voucherCode, #button-login { min-height: 46px; padding-block: 9px; }
+}

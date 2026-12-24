@@ -1,0 +1,354 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="christmas-newyear">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="theme-color" id="meta-theme-color" content="#081a3d">
+    <meta name="mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-title" content="Kendra WiFi">
+    <title>Kendra Voucher WiFi</title>
+    <link rel="icon" type="image/png" id="favicon-link" href="/public/icon-192.png">
+    <link rel="apple-touch-icon" sizes="192x192" href="/public/icon-192.png">
+    <link rel="manifest" href="/manifest.json">
+    <link rel="stylesheet" href="/public/portal.css">
+</head>
+
+<body class="portal">
+    <div class="twinkles" id="twinkles" aria-hidden="true">
+        <span></span><span></span><span></span><span></span>
+        <span></span><span></span><span></span><span></span>
+    </div>
+
+    <main class="welcome">
+        <div class="brand">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M2 8a15.6 15.6 0 0 1 20 0M5.5 12a10.3 10.3 0 0 1 13 0M9 16a4.9 4.9 0 0 1 6 0"/>
+                <circle cx="12" cy="20" r="1.4" fill="currentColor" stroke="none"/>
+            </svg>
+            Kendra Voucher WiFi
+        </div>
+
+        <section class="voucher-card" aria-labelledby="greeting">
+            <img class="emblem" id="theme-emblem" src="/assets/christmas-newyear/holiday-emblem.png" alt="" width="340" height="147" decoding="async">
+
+            <p class="eyebrow-pill" id="eyebrow-pill">
+                <span class="eyebrow-mark" id="eyebrow-mark" aria-hidden="true">&#10022;</span>
+                <span id="eyebrow-text">Season&rsquo;s Greetings &middot; 2027</span>
+                <span class="eyebrow-mark eyebrow-mark-end" id="eyebrow-mark-end" aria-hidden="true">&#10022;</span>
+            </p>
+
+            <h1 id="greeting">Merry Christmas<span class="greeting-sub" id="greeting-sub">&amp; Happy New Year!</span></h1>
+            <p class="intro" id="intro-copy">Enter your voucher code to get online.</p>
+
+            <div id="oper-hint" class="notice" style="display:none;" role="alert"></div>
+
+            <!-- VIEW 1: VOUCHER LOGIN FORM -->
+            <div id="login-view">
+                <form id="login-form">
+                    <div id="input-voucher">
+                        <label class="visually-hidden" for="voucherCode">Voucher code</label>
+                        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+                            <path d="M4 5h16a2 2 0 0 1 2 2v3a2 2 0 0 0 0 4v3a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2v-3a2 2 0 0 0 0-4V7a2 2 0 0 1 2-2Z"/>
+                            <path d="M15 5v2m0 4v2m0 4v2"/>
+                        </svg>
+                        <input type="text" id="voucherCode" name="voucherCode" placeholder="e.g. X7F9K2M4"
+                            autocomplete="off" spellcheck="false" enterkeyhint="go">
+                    </div>
+
+                    <div id="button-area">
+                        <button type="submit" id="button-login" class="primary-btn">
+                            <span class="button-content">
+                                <span id="btn-text">Connect to Internet</span>
+                                <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+                                    <path d="M4 12h16m-7-7 7 7-7 7"/>
+                                </svg>
+                                <span id="btn-spinner" class="spinner-border" style="display:none" role="status">
+                                    <span class="visually-hidden">Loading...</span>
+                                </span>
+                            </span>
+                        </button>
+                    </div>
+                </form>
+
+                <section class="rates" aria-labelledby="rate-title">
+                    <h2 id="rate-title">Voucher rates</h2>
+                    <dl>
+                        <div><dt>5 hours</dt><dd>&#8369;5</dd></div>
+                        <div><dt>10 hours</dt><dd>&#8369;10</dd></div>
+                        <div><dt>15 hours</dt><dd>&#8369;15</dd></div>
+                        <div><dt>20 hours</dt><dd>&#8369;20</dd></div>
+                    </dl>
+                </section>
+            </div>
+
+            <!-- VIEW 2: LIVE SESSION TIMER + PAUSE / RESUME (+ADD PAUSED TIME) -->
+            <div id="session-view" hidden>
+                <div class="session-box" id="session-box">
+                    <div class="session-status-row">
+                        <span class="session-badge" id="session-badge">
+                            <span class="status-dot" aria-hidden="true"></span>
+                            <span id="session-badge-text">Connected</span>
+                        </span>
+                        <span class="session-code-chip" id="session-code-chip">DEMO5H</span>
+                    </div>
+
+                    <div class="timer-display" id="timer-remaining">05:00:00</div>
+                    <div class="timer-caption" id="timer-caption">Remaining Wi-Fi Time</div>
+
+                    <div class="session-meta">
+                        <div>
+                            <span class="meta-label" id="meta-expiry-label">Expires at</span>
+                            <strong class="meta-val" id="meta-expiry-val">--:--</strong>
+                        </div>
+                        <div>
+                            <span class="meta-label">Remaining pauses</span>
+                            <strong class="meta-val" id="meta-remaining-pauses">Unlimited</strong>
+                        </div>
+                        <div>
+                            <span class="meta-label">Pauses used</span>
+                            <strong class="meta-val" id="meta-pauses-val">0</strong>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="session-actions">
+                    <button type="button" id="btn-pause" class="pause-btn">
+                        <span class="button-content">
+                            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+                                <rect x="6" y="5" width="4" height="14" rx="1"/>
+                                <rect x="14" y="5" width="4" height="14" rx="1"/>
+                            </svg>
+                            <span>Pause Time</span>
+                        </span>
+                    </button>
+
+                    <button type="button" id="btn-resume" class="primary-btn" hidden>
+                        <span class="button-content">
+                            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+                                <polygon points="7 5 19 12 7 19 7 5" fill="currentColor" stroke="none"/>
+                            </svg>
+                            <span id="btn-resume-text">Resume Time</span>
+                        </span>
+                    </button>
+
+                    <a id="btn-browse" class="browse-link" href="https://www.google.com" target="_blank" rel="noopener noreferrer" hidden>
+                        Continue Browsing &rarr;
+                    </a>
+                    <div class="secondary-actions">
+                        <button type="button" id="btn-topup-open" class="shortcut-btn">
+                            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+                                <path d="M4 5h16a2 2 0 0 1 2 2v3a2 2 0 0 0 0 4v3a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2v-3a2 2 0 0 0 0-4V7a2 2 0 0 1 2-2Z"/>
+                                <path d="M12 9v6m-3-3h6"/>
+                            </svg>
+                            <span>Add Voucher</span>
+                        </button>
+                        <button type="button" id="btn-save-shortcut" class="shortcut-btn">
+                            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+                                <path d="M12 5v14m-7-7h14"/>
+                            </svg>
+                            <span>Save Shortcut</span>
+                        </button>
+                    </div>
+                </div>
+            </div>
+
+            <p class="location">
+                <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M20 10c0 5-8 12-8 12S4 15 4 10a8 8 0 1 1 16 0Z"/>
+                    <circle cx="12" cy="10" r="2.8"/>
+                </svg>
+                <span>Buy vouchers at <strong>Bahay Ni Kendra</strong></span>
+            </p>
+
+            <div class="support">
+                <a href="https://www.facebook.com/me.hotdogsss" target="_blank" rel="noopener noreferrer"
+                    aria-label="Message us on Facebook">
+                    <svg width="18" height="18" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+                        <path d="M16 8.049c0-4.446-3.582-8.05-8-8.05C3.58 0-.002 3.603-.002 8.05c0 4.017 2.926 7.347 6.75 7.951v-5.625h-2.03V8.05H6.75V6.275c0-2.017 1.195-3.131 3.022-3.131.876 0 1.791.157 1.791.157v1.98h-1.009c-.993 0-1.303.621-1.303 1.258v1.51h2.218l-.354 2.326H9.25V16c3.824-.604 6.75-3.934 6.75-7.951z"/>
+                    </svg>
+                    Facebook
+                </a>
+                <button type="button" id="help-button" aria-haspopup="dialog" aria-controls="help">
+                    <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+                        <circle cx="12" cy="12" r="9.5"/>
+                        <path d="M9 9a3 3 0 1 1 4.5 2.6c-1 .6-1.5 1-1.5 2.4m0 3h.01"/>
+                    </svg>
+                    Quick help
+                </button>
+            </div>
+        </section>
+    </main>
+
+    <footer id="portal-footer">&copy; 2026&ndash;2027 Kendra Voucher WiFi</footer>
+
+    <!-- Local Demo Mode Bar (auto-hidden when OMADA_MODE=live) -->
+    <aside id="demo-bar" class="demo-bar" hidden aria-label="Local demo controls">
+        <span class="demo-pill">DEMO MODE</span>
+        <label class="demo-select-wrap">
+            Device:
+            <select id="demo-device">
+                <option value="AA-BB-CC-11-22-01">Phone A (..:01)</option>
+                <option value="AA-BB-CC-11-22-02">Phone B (..:02)</option>
+                <option value="AA-BB-CC-11-22-03">Phone C (..:03)</option>
+            </select>
+        </label>
+        <button type="button" class="demo-chip" data-fill="DEMO5H">DEMO5H</button>
+        <button type="button" class="demo-chip" data-fill="TEST2M">TEST2M</button>
+        <a href="/admin" class="demo-admin-link">Admin &rarr;</a>
+    </aside>
+
+    <!-- Floating Holiday Gift Button (shown on Christmas × New Year theme when device hasn't claimed yet) -->
+    <button type="button" id="gift-float" class="gift-float" hidden
+        aria-haspopup="dialog" aria-controls="gift-dialog" aria-label="Open holiday gift voucher">
+        <span class="gift-tag" aria-hidden="true">Free Gift!</span>
+        <span class="gift-orb" aria-hidden="true">
+            <svg class="gift-svg" viewBox="0 0 64 64" width="38" height="38" aria-hidden="true">
+                <path d="M32 21 C24 9 14 11 16 19 C17 23 25 22 32 21 Z" fill="#ffd466" stroke="#b97812" stroke-width="1.6"/>
+                <path d="M32 21 C40 9 50 11 48 19 C47 23 39 22 32 21 Z" fill="#ffd466" stroke="#b97812" stroke-width="1.6"/>
+                <rect x="9" y="20" width="46" height="11" rx="3.5" fill="#d92b3a" stroke="#921320" stroke-width="1.6"/>
+                <rect x="13" y="31" width="38" height="24" rx="3.5" fill="#be202e" stroke="#89101c" stroke-width="1.6"/>
+                <rect x="28" y="20" width="8" height="35" fill="#f7c852"/>
+                <rect x="13" y="39" width="38" height="6" fill="#f7c852" opacity=".92"/>
+                <path d="M13 24 H25" stroke="#ff948a" stroke-width="2" stroke-linecap="round" opacity=".75"/>
+                <path d="M55 9 L56.2 12.2 L59.4 13.4 L56.2 14.6 L55 17.8 L53.8 14.6 L50.6 13.4 L53.8 12.2 Z" fill="#ffe799"/>
+                <circle cx="9" cy="14" r="2.2" fill="#ffe799"/>
+            </svg>
+        </span>
+    </button>
+
+    <!-- Gift Reveal Modal -->
+    <dialog id="gift-dialog" aria-labelledby="gift-title">
+        <div class="gift-confetti" aria-hidden="true">
+            <span></span><span></span><span></span><span></span>
+            <span></span><span></span><span></span><span></span>
+        </div>
+        <form method="dialog" class="gift-header">
+            <span class="gift-eyebrow"><span>&#10022;</span> Holiday Surprise <span>&#10022;</span></span>
+            <button type="submit" class="gift-close" aria-label="Close gift">
+                <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M6 18 18 6"/></svg>
+            </button>
+        </form>
+        <div class="gift-hero" aria-hidden="true">
+            <svg viewBox="0 0 72 72" width="64" height="64">
+                <circle cx="36" cy="38" r="30" fill="#fdf1d0"/>
+                <g transform="translate(-4 -6) rotate(-14 36 26)">
+                    <path d="M36 20 C28 8 18 10 20 18 C21 22 29 21 36 20 Z" fill="#ffd466" stroke="#b97812" stroke-width="1.6"/>
+                    <path d="M36 20 C44 8 54 10 52 18 C51 22 43 21 36 20 Z" fill="#ffd466" stroke="#b97812" stroke-width="1.6"/>
+                    <rect x="13" y="19" width="46" height="10" rx="3.5" fill="#d92b3a" stroke="#921320" stroke-width="1.6"/>
+                    <rect x="32" y="19" width="8" height="10" fill="#f7c852"/>
+                </g>
+                <path d="M36 16 L38 22 L44 24 L38 26 L36 32 L34 26 L28 24 L34 22 Z" fill="#f0b02a"/>
+                <circle cx="49" cy="21" r="2.4" fill="#d92b3a"/>
+                <circle cx="24" cy="23" r="2.2" fill="#124d3b"/>
+                <rect x="17" y="34" width="38" height="25" rx="4" fill="#be202e" stroke="#89101c" stroke-width="1.6"/>
+                <rect x="32" y="34" width="8" height="25" fill="#f7c852"/>
+                <rect x="17" y="43" width="38" height="6" fill="#f7c852" opacity=".92"/>
+            </svg>
+        </div>
+        <h2 id="gift-title">You Got a Gift!</h2>
+        <p id="gift-label" class="gift-subtitle">Free Holiday Gift WiFi</p>
+
+        <div class="gift-ticket">
+            <span class="gift-ticket-caption">Your Exclusive Voucher Code</span>
+            <div class="gift-code-row">
+                <code id="gift-code-value">--------</code>
+                <button type="button" id="gift-copy-btn" class="gift-copy-btn" aria-label="Copy voucher code">
+                    <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+                        <rect x="9" y="9" width="11" height="11" rx="2"/>
+                        <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>
+                    </svg>
+                    <span id="gift-copy-text">Copy</span>
+                </button>
+            </div>
+        </div>
+
+        <button type="button" id="gift-apply-btn" class="primary-btn">
+            <span class="button-content">
+                <span>Apply &amp; Connect Now</span>
+                <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14m-6-6 6 6-6 6"/></svg>
+            </span>
+        </button>
+        <p id="gift-note" class="gift-note">1 free holiday gift per device (strictly tracked by device MAC).</p>
+    </dialog>
+
+    <!-- Add Voucher / Top-Up Time Modal -->
+    <dialog id="topup-dialog" aria-labelledby="topup-title">
+        <form method="dialog" class="gift-header">
+            <span class="shortcut-badge">Add More Time</span>
+            <button type="submit" class="gift-close" aria-label="Close">
+                <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M6 18 18 6"/></svg>
+            </button>
+        </form>
+        <h2 id="topup-title" class="modal-heading">Add Another Voucher</h2>
+        <p class="shortcut-sub">Enter a new voucher code to add its hours directly onto your remaining time.</p>
+        <div id="topup-error" class="notice" style="display:none;margin-top:12px;" role="alert"></div>
+        <form id="topup-form" style="margin-top:14px;">
+            <label class="visually-hidden" for="topupCode">New voucher code</label>
+            <input type="text" id="topupCode" placeholder="Enter new voucher code" autocomplete="off" spellcheck="false" required>
+            <button type="submit" id="btn-topup-submit" class="primary-btn">
+                <span class="button-content">
+                    <span id="topup-btn-text">Add Time Now</span>
+                </span>
+            </button>
+        </form>
+    </dialog>
+
+    <!-- Save Portal to Home Screen Modal -->
+    <dialog id="shortcut-dialog" aria-labelledby="shortcut-title">
+        <form method="dialog" class="gift-header">
+            <span class="shortcut-badge">Quick Access Icon</span>
+            <button type="submit" class="gift-close" aria-label="Close">
+                <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M6 18 18 6"/></svg>
+            </button>
+        </form>
+        <div class="shortcut-preview">
+            <img src="/public/icon-192.png" alt="Kendra WiFi icon" width="64" height="64">
+            <div>
+                <h2 id="shortcut-title">Save Kendra WiFi</h2>
+                <p class="shortcut-sub">Reopen anytime to Pause or Resume your time.</p>
+            </div>
+        </div>
+        <ol id="shortcut-steps" class="shortcut-steps"></ol>
+        <div class="shortcut-url-box">
+            <code id="shortcut-url-text">http://192.168.123.36/</code>
+            <button type="button" id="shortcut-copy-btn" class="gift-copy-btn">
+                <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+                    <rect x="9" y="9" width="11" height="11" rx="2"/>
+                    <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>
+                </svg>
+                <span id="shortcut-copy-text">Copy Link</span>
+            </button>
+        </div>
+        <form method="dialog">
+            <button type="submit" class="primary-btn">Got It</button>
+        </form>
+    </dialog>
+
+    <!-- Quick Help Modal -->
+    <dialog id="help" aria-labelledby="help-title">
+        <form method="dialog">
+            <h2 id="help-title">Quick help</h2>
+            <button type="submit" aria-label="Close help" autofocus>
+                <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M6 18 18 6"/></svg>
+            </button>
+        </form>
+        <details>
+            <summary>How do I connect?</summary>
+            <p>Enter your voucher code exactly as printed, without extra spaces, then tap <strong>Connect to Internet</strong>.</p>
+        </details>
+        <details>
+            <summary>How does Pause &amp; Resume work?</summary>
+            <p>Tap <strong>Pause Time</strong> right on this portal whenever you take a break. Tap <strong>Resume Time</strong> when you come back to continue using your remaining time.</p>
+        </details>
+        <details>
+            <summary>Can I share my code?</summary>
+            <p>Each voucher works on one device only. You can&rsquo;t use the code on a second device.</p>
+        </details>
+    </dialog>
+
+    <script src="/public/portal.js"></script>
+</body>
+
+</html>

@@ -1,0 +1,28 @@
+{
+    "version": "2.0.0",
+    "tasks": [
+        {
+            "label": "Serve portal on localhost",
+            "type": "process",
+            "command": "python",
+            "args": ["-u", "-m", "http.server", "8080", "--bind", "127.0.0.1"],
+            "options": {
+                "cwd": "${workspaceFolder}"
+            },
+            "isBackground": true,
+            "problemMatcher": {
+                "pattern": {
+                    "regexp": "^  File \"(.+)\", line (\\d+), (.*)$",
+                    "file": 1,
+                    "line": 2,
+                    "message": 3
+                },
+                "background": {
+                    "activeOnStart": true,
+                    "beginsPattern": "Executing task:",
+                    "endsPattern": "Serving HTTP on 127\\.0\\.0\\.1 port 8080"
+                }
+            }
+        }
+    ]
+}

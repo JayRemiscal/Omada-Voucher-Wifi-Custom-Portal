@@ -1,0 +1,322 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Kendra Voucher WiFi — Admin</title>
+    <link rel="icon" type="image/png" href="/public/icon-192.png">
+    <link rel="stylesheet" href="/public/admin.css">
+</head>
+
+<body>
+    <!-- LOGIN SCREEN -->
+    <main id="login-screen" class="login-screen">
+        <section class="card login-card">
+            <div class="logo-row">
+                <span class="logo-dot"></span>
+                <h1>Kendra WiFi Admin</h1>
+            </div>
+            <p class="muted">Sign in to switch themes, track sales, print vouchers &amp; QR posters, and manage sessions.</p>
+            <div id="login-error" class="alert error" hidden></div>
+            <form id="admin-login-form">
+                <label class="field">
+                    <span>Admin Password</span>
+                    <input type="password" id="admin-password" placeholder="Enter admin password" autocomplete="current-password" required>
+                </label>
+                <button type="submit" class="btn primary full">Sign In</button>
+            </form>
+            <p class="muted small"><a href="/">← Back to Customer Portal</a></p>
+        </section>
+    </main>
+
+    <!-- DASHBOARD -->
+    <div id="dashboard-screen" hidden>
+        <header class="topbar">
+            <div class="topbar-inner">
+                <div class="logo-row">
+                    <span class="logo-dot"></span>
+                    <strong>Kendra Voucher WiFi</strong>
+                    <span class="mode-badge" id="omada-mode-badge">DEMO</span>
+                </div>
+                <div class="topbar-actions">
+                    <a href="/" target="_blank" class="btn ghost small">Open Portal ↗</a>
+                    <button type="button" id="btn-open-poster" class="btn ghost small">Print QR Poster</button>
+                    <button type="button" id="btn-backup-now" class="btn ghost small">Backup DB</button>
+                    <button type="button" id="btn-test-omada" class="btn ghost small">Test Omada</button>
+                    <button type="button" id="btn-logout" class="btn ghost small">Sign Out</button>
+                </div>
+            </div>
+        </header>
+
+        <main class="container">
+            <div id="dash-alert" class="alert" hidden></div>
+
+            <!-- SALES & REVENUE -->
+            <section class="card sales-card">
+                <div class="section-head">
+                    <h2>Sales &amp; Earnings</h2>
+                    <span class="backup-pill" id="backup-status-text">Backup: checking…</span>
+                </div>
+                <div class="sales-grid">
+                    <div class="sales-tile">
+                        <span class="stat-label">Today</span>
+                        <strong class="sales-amount" id="sales-today">&#8369;0</strong>
+                        <span class="sales-sub" id="sales-today-count">0 vouchers</span>
+                    </div>
+                    <div class="sales-tile">
+                        <span class="stat-label">Last 7 Days</span>
+                        <strong class="sales-amount" id="sales-week">&#8369;0</strong>
+                        <span class="sales-sub" id="sales-week-count">0 vouchers</span>
+                    </div>
+                    <div class="sales-tile">
+                        <span class="stat-label">This Month</span>
+                        <strong class="sales-amount" id="sales-month">&#8369;0</strong>
+                        <span class="sales-sub" id="sales-month-count">0 vouchers</span>
+                    </div>
+                    <div class="sales-tile">
+                        <span class="stat-label">All-Time Total</span>
+                        <strong class="sales-amount teal" id="sales-all">&#8369;0</strong>
+                        <span class="sales-sub" id="sales-all-count">0 vouchers</span>
+                    </div>
+                </div>
+                <div class="plan-strip" id="sales-by-plan"></div>
+            </section>
+
+            <!-- OPERATIONAL STATS -->
+            <section class="stats-grid">
+                <div class="stat-card">
+                    <span class="stat-label">Active Sessions</span>
+                    <strong class="stat-num green" id="stat-active">0</strong>
+                </div>
+                <div class="stat-card">
+                    <span class="stat-label">Paused Sessions</span>
+                    <strong class="stat-num amber" id="stat-paused">0</strong>
+                </div>
+                <div class="stat-card">
+                    <span class="stat-label">Unused Paid Vouchers</span>
+                    <strong class="stat-num" id="stat-unused-paid">0</strong>
+                </div>
+                <div class="stat-card">
+                    <span class="stat-label">Free Gifts Remaining</span>
+                    <strong class="stat-num" id="stat-unused-gifts">0</strong>
+                </div>
+                <div class="stat-card">
+                    <span class="stat-label">Total Paused Time Saved</span>
+                    <strong class="stat-num teal" id="stat-paused-saved">0s</strong>
+                </div>
+            </section>
+
+            <div class="two-col">
+                <!-- THEME & SETTINGS -->
+                <section class="card">
+                    <h2>Portal Theme &amp; Pause Settings</h2>
+                    <div class="theme-picker">
+                        <button type="button" class="theme-option" data-theme="christmas-newyear">
+                            <strong>Christmas &times; New Year (2027)</strong>
+                            <span>Snowy village + fireworks + floating gift</span>
+                        </button>
+                        <button type="button" class="theme-option" data-theme="normal">
+                            <strong>Normal (Everyday)</strong>
+                            <span>Sunlit tropical Bahay Ni Kendra theme</span>
+                        </button>
+                    </div>
+                    <p class="preview-links">
+                        Quick preview:
+                        <a href="/?theme=christmas-newyear" target="_blank">Holiday ↗</a>
+                        &middot;
+                        <a href="/?theme=normal" target="_blank">Normal ↗</a>
+                    </p>
+
+                    <form id="settings-form" class="stack">
+                        <label class="toggle-row">
+                            <input type="checkbox" id="set-gift-enabled">
+                            <span>Show Floating Holiday Gift (1 gift per device MAC)</span>
+                        </label>
+                        <div class="row-3">
+                            <label class="field">
+                                <span>Gift Valid Until</span>
+                                <input type="date" id="set-gift-until">
+                            </label>
+                            <label class="field">
+                                <span>Max Pauses (0 = ∞)</span>
+                                <input type="number" id="set-max-pauses" min="0" max="99" value="0">
+                            </label>
+                            <label class="field">
+                                <span>Pause Hold Days (0 = ∞)</span>
+                                <input type="number" id="set-pause-hold-days" min="0" max="365" value="0">
+                            </label>
+                        </div>
+                        <label class="field">
+                            <span>Gift Label Text</span>
+                            <input type="text" id="set-gift-label" maxlength="80">
+                        </label>
+                        <button type="submit" class="btn primary">Save Settings</button>
+                    </form>
+                </section>
+
+                <!-- VOUCHER GENERATOR -->
+                <section class="card">
+                    <h2>Generate &amp; Print Vouchers</h2>
+                    <div class="preset-row">
+                        <button type="button" class="chip" data-mins="300" data-price="5" data-note="5 hours (₱5)" data-gift="0">5h · ₱5</button>
+                        <button type="button" class="chip" data-mins="600" data-price="10" data-note="10 hours (₱10)" data-gift="0">10h · ₱10</button>
+                        <button type="button" class="chip" data-mins="900" data-price="15" data-note="15 hours (₱15)" data-gift="0">15h · ₱15</button>
+                        <button type="button" class="chip" data-mins="1200" data-price="20" data-note="20 hours (₱20)" data-gift="0">20h · ₱20</button>
+                        <button type="button" class="chip gift" data-mins="60" data-price="0" data-note="FREE HOLIDAY GIFT (1 hr)" data-gift="1">1h · Free Gift</button>
+                    </div>
+                    <form id="gen-form" class="stack">
+                        <div class="row-3">
+                            <label class="field">
+                                <span>Quantity</span>
+                                <input type="number" id="gen-count" min="1" max="100" value="10" required>
+                            </label>
+                            <label class="field">
+                                <span>Minutes</span>
+                                <input type="number" id="gen-mins" min="1" max="43200" value="300" required>
+                            </label>
+                            <label class="field">
+                                <span>Price (₱)</span>
+                                <input type="number" id="gen-price" min="0" max="9999" value="5" required>
+                            </label>
+                        </div>
+                        <div class="row-2">
+                            <label class="field">
+                                <span>Label / Note</span>
+                                <input type="text" id="gen-note" value="5 hours (₱5)">
+                            </label>
+                            <label class="field">
+                                <span>Prefix (optional)</span>
+                                <input type="text" id="gen-prefix" maxlength="4" placeholder="e.g. K5">
+                            </label>
+                        </div>
+                        <label class="toggle-row">
+                            <input type="checkbox" id="gen-is-gift">
+                            <span>Add to Floating Gift Pool (1 per MAC)</span>
+                        </label>
+                        <button type="submit" class="btn primary">Generate Voucher Codes</button>
+                    </form>
+
+                    <div id="generated-box" class="generated-box" hidden>
+                        <div class="gen-head">
+                            <strong id="generated-title">New Codes</strong>
+                            <div class="actions-cell">
+                                <button type="button" id="btn-copy-generated" class="btn ghost small">Copy All</button>
+                                <button type="button" id="btn-print-generated" class="btn primary small">Print Tickets</button>
+                            </div>
+                        </div>
+                        <pre id="generated-codes"></pre>
+                    </div>
+                </section>
+            </div>
+
+            <!-- LIVE SESSIONS -->
+            <section class="card">
+                <div class="section-head">
+                    <h2>Live &amp; Paused Sessions</h2>
+                    <button type="button" id="btn-refresh" class="btn ghost small">Refresh</button>
+                </div>
+                <div class="table-wrap">
+                    <table>
+                        <thead>
+                            <tr>
+                                <th>Voucher</th>
+                                <th>Device MAC</th>
+                                <th>Status</th>
+                                <th>Remaining</th>
+                                <th>Paused For</th>
+                                <th>Added Back</th>
+                                <th>Actions</th>
+                            </tr>
+                        </thead>
+                        <tbody id="sessions-body">
+                            <tr><td colspan="7" class="empty">No active or paused sessions yet.</td></tr>
+                        </tbody>
+                    </table>
+                </div>
+            </section>
+
+            <!-- VOUCHERS & PAUSE LOGS -->
+            <div class="two-col">
+                <section class="card">
+                    <div class="section-head">
+                        <h2>Recent Vouchers</h2>
+                        <div class="actions-cell">
+                            <button type="button" id="btn-print-unused" class="btn ghost small">Print Unused</button>
+                            <select id="voucher-filter" class="filter-select">
+                                <option value="all">All</option>
+                                <option value="unused">Unused</option>
+                                <option value="active">Active</option>
+                                <option value="paused">Paused</option>
+                                <option value="gift">Gift Pool</option>
+                            </select>
+                        </div>
+                    </div>
+                    <div class="table-wrap">
+                        <table>
+                            <thead>
+                                <tr>
+                                    <th>Code</th>
+                                    <th>Plan</th>
+                                    <th>Status</th>
+                                    <th>Action</th>
+                                </tr>
+                            </thead>
+                            <tbody id="vouchers-body"></tbody>
+                        </table>
+                    </div>
+                </section>
+
+                <section class="card">
+                    <h2>Activity Log (Login / Top-Up / Pause / Resume)</h2>
+                    <div class="table-wrap">
+                        <table>
+                            <thead>
+                                <tr>
+                                    <th>Action</th>
+                                    <th>Code / MAC</th>
+                                    <th>Added Time</th>
+                                    <th>When</th>
+                                </tr>
+                            </thead>
+                            <tbody id="logs-body"></tbody>
+                        </table>
+                    </div>
+                </section>
+            </div>
+        </main>
+    </div>
+
+    <!-- COUNTER QR POSTER PREVIEW MODAL -->
+    <dialog id="poster-dialog" class="poster-dialog" aria-labelledby="poster-title">
+        <div class="section-head" style="margin-bottom:14px;">
+            <h2 id="poster-title">Counter QR Code Poster</h2>
+            <form method="dialog"><button type="submit" class="btn ghost small">Close</button></form>
+        </div>
+        <div class="row-2" style="margin-bottom:14px;align-items:end;">
+            <label class="field">
+                <span>Portal URL encoded in QR</span>
+                <input type="text" id="poster-url-input" placeholder="http://192.168.123.36/">
+            </label>
+            <button type="button" id="btn-print-poster" class="btn primary">Print Poster</button>
+        </div>
+        <div class="poster-preview">
+            <div class="poster-brand">Kendra Voucher WiFi</div>
+            <div class="poster-sub">Bahay Ni Kendra &middot; Fast &amp; Reliable Wi-Fi</div>
+            <div class="poster-qr-frame" id="poster-qr-box"></div>
+            <div class="poster-cta">Scan to Check Time, Pause, Resume, or Add Voucher</div>
+            <div class="poster-url-caption" id="poster-url-caption">http://192.168.123.36/</div>
+            <div class="poster-rates">
+                <span><strong>5h</strong> · ₱5</span>
+                <span><strong>10h</strong> · ₱10</span>
+                <span><strong>15h</strong> · ₱15</span>
+                <span><strong>20h</strong> · ₱20</span>
+            </div>
+        </div>
+    </dialog>
+
+    <script src="/public/qr.js"></script>
+    <script src="/public/admin.js"></script>
+</body>
+
+</html>

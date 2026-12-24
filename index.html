@@ -1,0 +1,185 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="theme-color" content="#0a2048">
+    <title>Kendra Voucher WiFi</title>
+    <link rel="icon" type="image/png" href="bells.png">
+    <link rel="stylesheet" href="bootstrap.min.css">
+    <link rel="stylesheet" href="style.css">
+</head>
+
+<body class="portal">
+    <main class="welcome">
+        <div class="brand">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M2 8a15.6 15.6 0 0 1 20 0M5.5 12a10.3 10.3 0 0 1 13 0M9 16a4.9 4.9 0 0 1 6 0"/>
+                <circle cx="12" cy="20" r="1.4" fill="currentColor" stroke="none"/>
+            </svg>
+            Kendra Voucher WiFi
+        </div>
+
+        <section class="voucher-card" aria-labelledby="greeting">
+            <img class="bells" src="bells.png" alt="" width="440" height="242">
+            <h1 id="greeting">Merry Christmas!</h1>
+            <p class="intro">Enter your voucher code to get online.</p>
+
+            <div id="oper-hint" style="display:none;" role="alert"></div>
+
+            <form id="login-form">
+                <div id="input-voucher">
+                    <label class="visually-hidden" for="voucherCode">Voucher code</label>
+                    <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+                        <path d="M4 5h16a2 2 0 0 1 2 2v3a2 2 0 0 0 0 4v3a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2v-3a2 2 0 0 0 0-4V7a2 2 0 0 1 2-2Z"/>
+                        <path d="M15 5v2m0 4v2m0 4v2"/>
+                    </svg>
+                    <input type="text" id="voucherCode" name="voucherCode" placeholder="e.g. X7F9K2M4"
+                        autocomplete="off" spellcheck="false" enterkeyhint="go">
+                </div>
+                <!-- Hidden fields required by Omada -->
+                <input type="hidden" name="clientMac" id="cMac">
+                <input type="hidden" name="radiusSvrIp" id="radiusServerIp">
+
+                <div id="button-area">
+                    <button type="button" id="button-login">
+                        <span class="button-content">
+                            <span id="btn-text">Connect to Internet</span>
+                            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+                                <path d="M4 12h16m-7-7 7 7-7 7"/>
+                            </svg>
+                            <span id="btn-spinner" class="spinner-border spinner-border-sm" style="display:none" role="status">
+                                <span class="visually-hidden">Loading...</span>
+                            </span>
+                        </span>
+                    </button>
+                </div>
+            </form>
+
+            <section class="rates" aria-labelledby="rate-title">
+                <h2 id="rate-title">Voucher rates</h2>
+                <dl>
+                    <div><dt>5 hours</dt><dd>₱5</dd></div>
+                    <div><dt>10 hours</dt><dd>₱10</dd></div>
+                    <div><dt>15 hours</dt><dd>₱15</dd></div>
+                    <div><dt>20 hours</dt><dd>₱20</dd></div>
+                </dl>
+            </section>
+
+            <p class="location">
+                <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M20 10c0 5-8 12-8 12S4 15 4 10a8 8 0 1 1 16 0Z"/>
+                    <circle cx="12" cy="10" r="2.8"/>
+                </svg>
+                <span>Buy vouchers at <strong>Bahay Ni Kendra</strong></span>
+            </p>
+
+            <div class="support">
+                <a href="https://www.facebook.com/me.hotdogsss" target="_blank" rel="noopener noreferrer"
+                    aria-label="Message us on Facebook">
+                    <svg width="18" height="18" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+                        <path d="M16 8.049c0-4.446-3.582-8.05-8-8.05C3.58 0-.002 3.603-.002 8.05c0 4.017 2.926 7.347 6.75 7.951v-5.625h-2.03V8.05H6.75V6.275c0-2.017 1.195-3.131 3.022-3.131.876 0 1.791.157 1.791.157v1.98h-1.009c-.993 0-1.303.621-1.303 1.258v1.51h2.218l-.354 2.326H9.25V16c3.824-.604 6.75-3.934 6.75-7.951z"/>
+                    </svg>
+                    Facebook
+                </a>
+                <button type="button" id="help-button" aria-haspopup="dialog" aria-controls="help">
+                    <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+                        <circle cx="12" cy="12" r="9.5"/>
+                        <path d="M9 9a3 3 0 1 1 4.5 2.6c-1 .6-1.5 1-1.5 2.4m0 3h.01"/>
+                    </svg>
+                    Quick help
+                </button>
+            </div>
+        </section>
+    </main>
+
+    <footer>© 2026 Kendra Voucher WiFi</footer>
+
+    <dialog id="help" aria-labelledby="help-title">
+        <form method="dialog">
+            <h2 id="help-title">Quick help</h2>
+            <button type="submit" aria-label="Close help" autofocus>
+                <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M6 18 18 6"/></svg>
+            </button>
+        </form>
+        <details>
+            <summary>How do I connect?</summary>
+            <p>Enter your voucher code exactly as printed, without extra spaces, then tap the red button.</p>
+        </details>
+        <details>
+            <summary>Can I pause my time?</summary>
+            <p>Yes. Disconnect your device from WiFi to pause the timer. It resumes when you reconnect.</p>
+        </details>
+        <details>
+            <summary>Can I share my code?</summary>
+            <p>Each voucher works on one device only. You can’t use the code on a second device.</p>
+        </details>
+    </dialog>
+
+    <!-- HIDDEN ELEMENTS REQUIRED BY OMADA JS TO PREVENT CRASHES -->
+    <div style="display:none;">
+        <div id="input-user">
+            <input id="username" type="text" />
+        </div>
+        <div id="input-password">
+            <input id="password" type="password" />
+        </div>
+        <div id="input-simple">
+            <input id="simplePassword" type="password" />
+        </div>
+        <div id="input-phone-num">
+            <input id="country-code" />
+            <input id="phone-number" type="text" />
+        </div>
+        <div id="input-verify-code">
+            <input id="verify-code" type="text" />
+            <button id="get-code"></button>
+        </div>
+        <a id="hotspot-other-login" href="#"></a>
+        <div id="hotspot-selector">
+            <span id="hotspot-selector-close"></span>
+        </div>
+        <div id="form-auth-msg">
+            <div id="form-auth-close"></div>
+            <div id="form-auth-submit"></div>
+            <div id="form-auth-content"></div>
+        </div>
+    </div>
+
+    <script src="jquery.min.js"></script>
+    <script src="index.js"></script>
+    <script>
+        const helpDialog = document.getElementById('help');
+        document.getElementById('help-button').addEventListener('click', function () {
+            helpDialog.showModal();
+        });
+
+        const loginButton = document.getElementById('button-login');
+        document.getElementById('login-form').addEventListener('submit', function (event) {
+            event.preventDefault();
+            loginButton.click();
+        });
+
+        loginButton.addEventListener('click', function () {
+            if (isLocalPreview) {
+                showOperHint(undefined, 'Local preview only. Voucher login requires the Omada controller.');
+                return;
+            }
+            if (document.getElementById('voucherCode').value.trim() && !loginButton.hasAttribute('aria-busy')) {
+                const label = document.getElementById('btn-text');
+                const originalText = label.textContent;
+                loginButton.setAttribute('aria-busy', 'true');
+                label.textContent = 'Connecting…';
+                document.getElementById('btn-spinner').style.display = 'inline-block';
+                setTimeout(function () {
+                    loginButton.removeAttribute('aria-busy');
+                    label.textContent = originalText;
+                    document.getElementById('btn-spinner').style.display = 'none';
+                }, 3000);
+            }
+        });
+    </script>
+</body>
+
+</html>

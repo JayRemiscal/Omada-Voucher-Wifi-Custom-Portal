@@ -1,0 +1,17 @@
+# Never commit secrets, operator credentials, or live customer databases
+portal-backend/.env
+.env
+.env.local
+portal-backend/data/
+*.db
+*.db-wal
+*.db-shm
+
+# Dependencies & logs
+node_modules/
+*.log
+npm-debug.log*
+
+# OS files
+.DS_Store
+Thumbs.db

@@ -1,0 +1,254 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import vm from 'node:vm';
+import { createPortalServer } from './server.js';
+
+const qrSandbox = { TextEncoder };
+vm.runInNewContext(fs.readFileSync(new URL('./public/qr.js', import.meta.url), 'utf8'), qrSandbox);
+const qr = qrSandbox.KendraQR;
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'kendra-portal-test-'));
+const dbPath = path.join(tmpDir, 'test.db');
+
+const { server, db } = createPortalServer({
+  dbPath,
+  omadaMode: 'demo',
+  adminPassword: 'test-secret-password',
+  defaultTheme: 'christmas-newyear'
+});
+
+await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+const { port } = server.address();
+const baseUrl = `http://127.0.0.1:${port}`;
+
+async function req(route, method = 'GET', body = null, cookie = '') {
+  const headers = { Accept: 'application/json' };
+  if (cookie) headers.Cookie = cookie;
+  if (body !== null) headers['Content-Type'] = 'application/json';
+  const res = await fetch(`${baseUrl}${route}`, {
+    method,
+    headers,
+    body: body !== null ? JSON.stringify(body) : undefined
+  });
+  const text = await res.text();
+  let json = null;
+  try { json = JSON.parse(text); } catch {}
+  return { status: res.status, headers: res.headers, json, text };
+}
+
+try {
+  // 1. Static portal pages & shared theme image assets
+  for (const asset of [
+    '/',
+    '/admin',
+    '/public/portal.css',
+    '/public/portal.js',
+    '/public/admin.css',
+    '/public/admin.js',
+    '/assets/christmas-newyear/holiday-emblem.png',
+    '/assets/christmas-newyear/img/holiday-village.jpg',
+    '/assets/normal/wifi-emblem.png',
+    '/assets/normal/img/everyday-backdrop.jpg'
+  ]) {
+    const r = await req(asset);
+    assert.equal(r.status, 200, `Expected 200 for ${asset}, got ${r.status}`);
+  }
+  console.log('PASS 1: Portal HTML, Admin HTML, CSS/JS, and all theme images return 200 OK');
+
+  // 2. Redeem DEMO5H on Phone A
+  const macA = 'AA-BB-CC-11-22-01';
+  const macB = 'AA-BB-CC-11-22-02';
+  const macC = 'AA-BB-CC-11-22-03';
+
+  const redeem = await req('/api/portal/redeem', 'POST', { code: 'DEMO5H', clientMac: macA });
+  assert.equal(redeem.status, 200);
+  assert.equal(redeem.json.session.status, 'active');
+  assert.equal(redeem.json.session.code, 'DEMO5H');
+  const initialExpiresAt = redeem.json.session.expiresAt;
+  console.log('PASS 2: Voucher activation works and binds to clientMac');
+
+  // 3. Second device cannot share active voucher
+  const shareAttempt = await req('/api/portal/redeem', 'POST', { code: 'DEMO5H', clientMac: macB });
+  assert.equal(shareAttempt.status, 403);
+  console.log('PASS 3: Single-device voucher lock rejects second device');
+
+  // 4. Pause session on Phone A, wait ~2.2s, then Resume and assert paused time is added back!
+  await sleep(400);
+  const paused = await req('/api/portal/pause', 'POST', { clientMac: macA });
+  assert.equal(paused.status, 200);
+  assert.equal(paused.json.session.status, 'paused');
+  const remainingAtPause = paused.json.session.remainingSeconds;
+  assert.ok(remainingAtPause > 17990 && remainingAtPause <= 18000);
+
+  await sleep(2200);
+
+  const resumed = await req('/api/portal/resume', 'POST', { clientMac: macA });
+  assert.equal(resumed.status, 200);
+  assert.equal(resumed.json.session.status, 'active');
+  assert.ok(resumed.json.addedSeconds >= 2, `Expected >= 2s added back, got ${resumed.json.addedSeconds}`);
+  assert.ok(
+    resumed.json.newExpiresAt >= initialExpiresAt + 2000,
+    `Expected newExpiresAt (${resumed.json.newExpiresAt}) >= initialExpiresAt + 2000 (${initialExpiresAt + 2000})`
+  );
+  assert.ok(
+    Math.abs(resumed.json.session.remainingSeconds - remainingAtPause) <= 1,
+    `Expected remainingSeconds (${resumed.json.session.remainingSeconds}) to match paused remaining (${remainingAtPause})`
+  );
+  console.log(`PASS 4: Pause -> wait 2.2s -> Resume added +${resumed.json.addedSeconds}s back onto expiresAt cleanly`);
+
+  // 5. Strict 1-MAC = 1-Gift enforcement across Phone B & Phone C
+  const giftB1 = await req('/api/portal/gift/claim', 'POST', { clientMac: macB });
+  assert.equal(giftB1.status, 200);
+  assert.equal(giftB1.json.alreadyClaimed, false);
+  assert.ok(giftB1.json.code.length === 8);
+
+  const giftB2 = await req('/api/portal/gift/claim', 'POST', { clientMac: macB });
+  assert.equal(giftB2.status, 200);
+  assert.equal(giftB2.json.alreadyClaimed, true);
+  assert.equal(giftB2.json.code, giftB1.json.code, 'Same MAC must never get a second gift code');
+
+  const giftC = await req('/api/portal/gift/claim', 'POST', { clientMac: macC });
+  assert.equal(giftC.status, 200);
+  assert.equal(giftC.json.alreadyClaimed, false);
+  assert.notEqual(giftC.json.code, giftB1.json.code, 'Different MAC must receive a different unique gift code');
+
+  // Redeem Phone B's exclusive gift voucher
+  const redeemGiftB = await req('/api/portal/redeem', 'POST', { code: giftB1.json.code, clientMac: macB });
+  assert.equal(redeemGiftB.status, 200);
+  assert.equal(redeemGiftB.json.session.isGift, true);
+  console.log(`PASS 5: Strict 1-MAC = 1-Gift works (${macB} -> ${giftB1.json.code}, ${macC} -> ${giftC.json.code})`);
+
+  // 6. Admin auth, theme switching, voucher generation, pause logs
+  const unauthDash = await req('/api/admin/dashboard');
+  assert.equal(unauthDash.status, 401);
+
+  const loginRes = await req('/api/admin/login', 'POST', { password: 'test-secret-password' });
+  assert.equal(loginRes.status, 200);
+  const adminCookie = loginRes.headers.get('set-cookie').split(';')[0];
+
+  const switchTheme = await req('/api/admin/settings', 'POST', { activeTheme: 'normal' }, adminCookie);
+  assert.equal(switchTheme.status, 200);
+  assert.equal(switchTheme.json.settings.activeTheme, 'normal');
+
+  const stateAfterSwitch = await req(`/api/portal/state?clientMac=${macC}`);
+  assert.equal(stateAfterSwitch.json.theme, 'normal');
+
+  const gen = await req('/api/admin/vouchers/generate', 'POST', {
+    count: 5, durationMinutes: 300, pricePhp: 5, prefix: 'K5'
+  }, adminCookie);
+  assert.equal(gen.status, 200);
+  assert.equal(gen.json.count, 5);
+
+  const dash = await req('/api/admin/dashboard', 'GET', null, adminCookie);
+  assert.equal(dash.status, 200);
+  assert.equal(dash.json.stats.activeSessions, 2);
+  assert.ok(dash.json.pauseLogs.some((l) => l.action === 'resume' && l.added_seconds >= 2));
+  console.log('PASS 6: Admin auth, live theme switching, voucher generation, and pause logs all passed');
+
+  // 7. Security headers, directory safety, and path traversal rejection
+  const homeRes = await req('/');
+  assert.equal(homeRes.headers.get('x-content-type-options'), 'nosniff');
+  assert.equal(homeRes.headers.get('x-frame-options'), 'SAMEORIGIN');
+  const dirRes = await req('/public/');
+  assert.ok(dirRes.status === 403 || dirRes.status === 404, `Directory request under /public/ must be blocked, got ${dirRes.status}`);
+  const travRes = await req('/public/..%2f.env');
+  assert.ok(travRes.status === 403 || travRes.status === 404, `Traversal blocked, got ${travRes.status}`);
+  console.log('PASS 7: Security headers, directory check, and path traversal protection verified');
+
+  // 8. Cross-origin CSRF block on Admin POST + concurrent double-pause guard
+  const csrfRes = await fetch(`${baseUrl}/api/admin/settings`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Cookie: adminCookie,
+      Origin: 'http://evil-site.example'
+    },
+    body: JSON.stringify({ activeTheme: 'christmas-newyear' })
+  });
+  assert.equal(csrfRes.status, 403, 'Cross-origin admin POST must be blocked');
+
+  const [p1, p2] = await Promise.all([
+    req('/api/portal/pause', 'POST', { clientMac: macA }),
+    req('/api/portal/pause', 'POST', { clientMac: macA })
+  ]);
+  const statuses = [p1.status, p2.status].sort();
+  assert.equal(statuses[0], 200, 'Exactly one concurrent pause should succeed');
+  assert.ok(statuses[1] === 429 || statuses[1] === 404 || statuses[1] === 409, `Second concurrent pause blocked (${statuses[1]})`);
+  console.log('PASS 8: CSRF origin check and concurrent double-pause race lock verified');
+
+  // 10. Top-Up / Stack Voucher (on paused session AND active session)
+  const topupWhilePaused = await req('/api/portal/topup', 'POST', { code: 'DEMO10H', clientMac: macA });
+  assert.equal(topupWhilePaused.status, 200);
+  assert.equal(topupWhilePaused.json.action, 'topup');
+  assert.equal(topupWhilePaused.json.session.status, 'paused');
+  assert.ok(topupWhilePaused.json.session.remainingSeconds > 53000, 'Expected ~15 hours remaining after stacking 10h onto 5h');
+
+  const resumeAfterTopup = await req('/api/portal/resume', 'POST', { clientMac: macA });
+  assert.equal(resumeAfterTopup.status, 200);
+  assert.equal(resumeAfterTopup.json.session.status, 'active');
+
+  const topupWhileActive = await req('/api/portal/topup', 'POST', { code: 'DEMO15H', clientMac: macA });
+  assert.equal(topupWhileActive.status, 200);
+  assert.ok(topupWhileActive.json.session.remainingSeconds > 107000, 'Expected ~30 hours remaining after stacking 15h');
+  console.log('PASS 10: Top-Up / Stack Voucher works on both paused and active sessions');
+
+  // 11. Sales & Revenue Tracker in Admin Dashboard (DEMO5H ₱5 + DEMO10H ₱10 + DEMO15H ₱15 = ₱30; free gift = ₱0)
+  const salesDash = await req('/api/admin/dashboard', 'GET', null, adminCookie);
+  assert.equal(salesDash.status, 200);
+  assert.equal(salesDash.json.sales.todayPhp, 30, `Expected ₱30 today, got ₱${salesDash.json.sales.todayPhp}`);
+  assert.equal(salesDash.json.sales.todayCount, 3);
+  assert.equal(salesDash.json.sales.byPlan.length, 3);
+  assert.ok(salesDash.json.portalUrl.startsWith('http://'));
+  console.log('PASS 11: Sales & Revenue tracker accurately sums ₱30 across 3 paid vouchers (excluding free gifts)');
+
+  // 12. Max Pause Hold Days expiry
+  const setHold = await req('/api/admin/settings', 'POST', { maxPauseHoldDays: 7 }, adminCookie);
+  assert.equal(setHold.status, 200);
+  assert.equal(setHold.json.settings.maxPauseHoldDays, 7);
+  const pauseB = await req('/api/portal/pause', 'POST', { clientMac: macB });
+  assert.equal(pauseB.status, 200);
+  // Backdate paused_at by 8 days to simulate long hold expiry
+  db.prepare(`UPDATE vouchers SET paused_at = ? WHERE assigned_mac = ? AND status = 'paused'`)
+    .run(Date.now() - 8 * 86400 * 1000, macB);
+  const expiredResume = await req('/api/portal/resume', 'POST', { clientMac: macB });
+  assert.equal(expiredResume.status, 410, 'Paused voucher held > 7 days must expire on resume');
+  console.log('PASS 12: Max Pause Hold Days cleanly expires over-held paused vouchers');
+
+  // 13. Automatic Daily SQLite Backup + Manual Backup API
+  assert.ok(salesDash.json.backups.length >= 1, 'Expected initial automatic daily backup on startup');
+  const manualBackup = await req('/api/admin/backup', 'POST', {}, adminCookie);
+  assert.equal(manualBackup.status, 200);
+  assert.ok(manualBackup.json.backup.size > 4096);
+  assert.ok(manualBackup.json.backups.length >= 2);
+  console.log(`PASS 13: Daily + manual SQLite VACUUM INTO backups verified (${manualBackup.json.backup.file})`);
+
+  // 14. Offline QR Code Generator verification
+  const qrMat = qr.buildMatrix('http://192.168.123.36/');
+  assert.equal(qrMat.size, 25, 'Expected Version 2 (25x25) QR matrix for 22-byte URL');
+  // Verify top-left finder center (3,3) is dark and dark module (size-8, 8) = (17,8) is dark
+  assert.equal(qrMat.grid[3][3], 1);
+  assert.equal(qrMat.grid[3][21], 1);
+  assert.equal(qrMat.grid[21][3], 1);
+  assert.equal(qrMat.grid[17][8], 1);
+  const qrSvg = qr.toSvg('http://192.168.123.36/');
+  assert.ok(qrSvg.startsWith('<svg ') && qrSvg.includes('viewBox="0 0 33 33"'));
+  console.log('PASS 14: Offline ISO-18004 QR Code SVG generator verified');
+
+  // 9. Admin brute-force lockout after 5 wrong passwords (run last since it locks this IP)
+  for (let i = 0; i < 5; i++) {
+    const bad = await req('/api/admin/login', 'POST', { password: `wrong-${i}` });
+    assert.equal(bad.status, 401);
+  }
+  const locked = await req('/api/admin/login', 'POST', { password: 'test-secret-password' });
+  assert.equal(locked.status, 429, 'Admin login should lock out after 5 failed attempts');
+  console.log('PASS 9: Admin brute-force login lockout verified');
+
+  console.log('\nALL 14 SECURITY, PAUSE/RESUME & UPGRADE TESTS PASSED SUCCESSFULLY!');
+} finally {
+  await new Promise((resolve) => server.close(resolve));
+  fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+}
