@@ -273,6 +273,70 @@ try {
   }
   console.log('PASS 15: Voucher code formats (numbers, letters, words, word-only) verified');
 
+  // 16. Portal CSRF (Origin + Referer + strict Content-Type: application/json) & CSP header
+  assert.ok(homeRes.headers.get('content-security-policy')?.includes("script-src 'self'"));
+  const portalCsrfOrigin = await fetch(`${baseUrl}/api/portal/pause`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Origin: 'http://evil.example' },
+    body: JSON.stringify({ clientMac: macA })
+  });
+  assert.equal(portalCsrfOrigin.status, 403, 'Cross-origin portal POST must be blocked');
+  const portalCsrfReferer = await fetch(`${baseUrl}/api/portal/pause`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Referer: 'http://evil.example/page' },
+    body: JSON.stringify({ clientMac: macA })
+  });
+  assert.equal(portalCsrfReferer.status, 403, 'Cross-origin Referer portal POST must be blocked');
+  const portalNonJson = await fetch(`${baseUrl}/api/portal/pause`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'text/plain' },
+    body: JSON.stringify({ clientMac: macA })
+  });
+  assert.equal(portalNonJson.status, 415, 'Non-JSON Content-Type on portal POST must return 415');
+  console.log('PASS 16: Portal CSRF (Origin, Referer, strict JSON Content-Type) and CSP verified');
+
+  // 17. Admin Unbind MAC preserves remaining time for a rotated-MAC device
+  const macD = 'AA-BB-CC-11-22-04';
+  const unbindRes = await req('/api/admin/session/unbind', 'POST', { code: 'DEMO5H' }, adminCookie);
+  assert.equal(unbindRes.status, 200);
+  assert.ok(unbindRes.json.remainingSeconds > 100000, 'Unbind must preserve stacked remaining time');
+  const rebindOnNewMac = await req('/api/portal/redeem', 'POST', { code: 'DEMO5H', clientMac: macD });
+  assert.equal(rebindOnNewMac.status, 200);
+  assert.equal(rebindOnNewMac.json.session.clientMac, macD);
+  assert.ok(rebindOnNewMac.json.session.remainingSeconds > 100000);
+  console.log('PASS 17: Admin Unbind MAC cleanly transfers remaining time to rotated MAC');
+
+  // 18. Escalating failed voucher guess lockout (5 wrong codes -> 429 cooldown)
+  for (let i = 0; i < 5; i++) {
+    const wrong = await req('/api/portal/redeem', 'POST', { code: `INVALID${i}`, clientMac: macC });
+    assert.equal(wrong.status, 404);
+  }
+  const lockedRedeem = await req('/api/portal/redeem', 'POST', { code: 'DEMO20H', clientMac: macC });
+  assert.equal(lockedRedeem.status, 429, 'Redeem should lock out after 5 wrong voucher guesses');
+  console.log('PASS 18: Escalating failed-voucher guess lockout verified');
+
+  // 19. Live mode fresh DB seeds zero public demo/gift codes + ADMIN_ALLOW_IPS blocks unauthorized IPs
+  const liveDbPath = path.join(tmpDir, 'live-check.db');
+  const liveSrv = createPortalServer({
+    dbPath: liveDbPath,
+    omadaMode: 'live',
+    adminPassword: 'live-secret-password',
+    adminAllowIps: ['192.168.123.36']
+  });
+  await new Promise((resolve) => liveSrv.server.listen(0, '127.0.0.1', resolve));
+  try {
+    const liveCount = liveSrv.db.prepare('SELECT COUNT(*) AS n FROM vouchers').get().n;
+    assert.equal(liveCount, 0, 'Fresh LIVE DB must not auto-seed public demo or gift codes');
+    const livePort = liveSrv.server.address().port;
+    const blockedAdminHtml = await fetch(`http://127.0.0.1:${livePort}/admin`);
+    assert.equal(blockedAdminHtml.status, 403, 'Admin HTML must reject IPs outside ADMIN_ALLOW_IPS');
+    const blockedAdminApi = await fetch(`http://127.0.0.1:${livePort}/api/admin/dashboard`);
+    assert.equal(blockedAdminApi.status, 403, 'Admin API must reject IPs outside ADMIN_ALLOW_IPS');
+  } finally {
+    await new Promise((resolve) => liveSrv.server.close(resolve));
+  }
+  console.log('PASS 19: Clean LIVE DB seeding and ADMIN_ALLOW_IPS restriction verified');
+
   // 9. Admin brute-force lockout after 5 wrong passwords (run last since it locks this IP)
   for (let i = 0; i < 5; i++) {
     const bad = await req('/api/admin/login', 'POST', { password: `wrong-${i}` });
@@ -282,7 +346,7 @@ try {
   assert.equal(locked.status, 429, 'Admin login should lock out after 5 failed attempts');
   console.log('PASS 9: Admin brute-force login lockout verified');
 
-  console.log('\nALL 15 SECURITY, PAUSE/RESUME & UPGRADE TESTS PASSED SUCCESSFULLY!');
+  console.log('\nALL 19 SECURITY, PAUSE/RESUME & UPGRADE TESTS PASSED SUCCESSFULLY!');
 } finally {
   await new Promise((resolve) => server.close(resolve));
   fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });

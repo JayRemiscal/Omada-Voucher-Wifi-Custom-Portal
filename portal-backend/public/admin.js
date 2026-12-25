@@ -45,9 +45,10 @@
 
   async function api(url, method = 'GET', body = null) {
     const opts = { method, headers: { Accept: 'application/json' } };
-    if (body !== null) {
+    const payload = method !== 'GET' && body === null ? {} : body;
+    if (payload !== null) {
       opts.headers['Content-Type'] = 'application/json';
-      opts.body = JSON.stringify(body);
+      opts.body = JSON.stringify(payload);
     }
     const res = await fetch(url, opts);
     const data = await res.json().catch(() => ({ ok: false, error: 'Invalid response' }));
@@ -138,6 +139,7 @@
             ${s.status === 'active'
               ? `<button class="btn warn small" data-pause-mac="${escapeHtml(s.clientMac)}">Pause</button>`
               : `<button class="btn primary small" data-resume-mac="${escapeHtml(s.clientMac)}">Resume</button>`}
+            <button class="btn ghost small" data-unbind-code="${escapeHtml(s.code)}" title="Unbind device MAC so customer can re-enter this code on a new/rotated MAC">Unbind</button>
             <button class="btn danger small" data-revoke-code="${escapeHtml(s.code)}">Revoke</button>
           </td>
         </tr>
@@ -503,6 +505,7 @@
   document.body.addEventListener('click', async (e) => {
     const pauseMac = e.target.getAttribute('data-pause-mac');
     const resumeMac = e.target.getAttribute('data-resume-mac');
+    const unbindCode = e.target.getAttribute('data-unbind-code');
     const revokeCode = e.target.getAttribute('data-revoke-code');
     const deleteCode = e.target.getAttribute('data-delete-code');
     try {
@@ -512,6 +515,11 @@
         await refresh();
       } else if (resumeMac) {
         const r = await api('/api/admin/session/resume', 'POST', { clientMac: resumeMac });
+        showAlert(r.message);
+        await refresh();
+      } else if (unbindCode) {
+        if (!window.confirm(`Unbind ${unbindCode} from its current device MAC? Remaining time will be kept so the customer can re-enter this code.`)) return;
+        const r = await api('/api/admin/session/unbind', 'POST', { code: unbindCode });
         showAlert(r.message);
         await refresh();
       } else if (revokeCode) {

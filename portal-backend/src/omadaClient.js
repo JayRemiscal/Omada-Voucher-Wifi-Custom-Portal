@@ -23,6 +23,7 @@ export class OmadaClient {
     this.sessionCookie = null;
     this.loggedInAt = 0;
     this.resolvedSiteKey = null;
+    this.clientIpCache = { map: new Map(), fetchedAt: 0, pending: null };
 
     this.httpsAgent = new https.Agent({
       rejectUnauthorized: !this.allowSelfSigned
@@ -272,29 +273,51 @@ export class OmadaClient {
   }
 
   /**
-   * Look up an active Wi-Fi client's MAC address by LAN IP via Omada Controller API.
+   * Look up an active Wi-Fi client's MAC address by LAN IP via Omada Controller API
+   * (cached for 4 seconds with in-flight deduplication to avoid hammering the controller).
    */
   async findMacByIp(rawIp) {
     if (this.isDemo()) return '';
     const ip = String(rawIp || '').replace(/^::ffff:/, '').trim();
     if (!ip || ip === '127.0.0.1' || ip === '::1') return '';
-    try {
-      const siteKey = encodeURIComponent(await this.resolveSiteKey());
-      for (const ep of [
-        `/api/v2/hotspot/sites/${siteKey}/clients?currentPage=1&currentPageSize=200`,
-        `/api/v2/sites/${siteKey}/clients?currentPage=1&currentPageSize=200&filters.active=true`
-      ]) {
-        const res = await this.authenticatedGet(ep);
-        const rows = res.json?.result?.data;
-        if (Array.isArray(rows)) {
-          const hit = rows.find((c) => String(c.ip || '').trim() === ip);
-          if (hit && hit.mac) return String(hit.mac);
-        }
-      }
-    } catch {
-      // Non-fatal fallback
+
+    const now = Date.now();
+    if (now - this.clientIpCache.fetchedAt < 4000) {
+      return this.clientIpCache.map.get(ip) || '';
     }
-    return '';
+
+    if (!this.clientIpCache.pending) {
+      this.clientIpCache.pending = (async () => {
+        const nextMap = new Map();
+        try {
+          const siteKey = encodeURIComponent(await this.resolveSiteKey());
+          for (const ep of [
+            `/api/v2/hotspot/sites/${siteKey}/clients?currentPage=1&currentPageSize=200`,
+            `/api/v2/sites/${siteKey}/clients?currentPage=1&currentPageSize=200&filters.active=true`
+          ]) {
+            const res = await this.authenticatedGet(ep);
+            const rows = res.json?.result?.data;
+            if (Array.isArray(rows)) {
+              for (const c of rows) {
+                const cIp = String(c.ip || '').trim();
+                if (cIp && c.mac && !nextMap.has(cIp)) {
+                  nextMap.set(cIp, String(c.mac));
+                }
+              }
+            }
+          }
+        } catch {
+          // Non-fatal fallback
+        }
+        this.clientIpCache.map = nextMap;
+        this.clientIpCache.fetchedAt = Date.now();
+        this.clientIpCache.pending = null;
+        return nextMap;
+      })();
+    }
+
+    const map = await this.clientIpCache.pending;
+    return map.get(ip) || '';
   }
 
   async testConnection() {

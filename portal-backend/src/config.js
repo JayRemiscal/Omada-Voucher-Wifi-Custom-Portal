@@ -45,5 +45,10 @@ export const config = {
   omadaOperatorUser: env('OMADA_OPERATOR_USER', ''),
   omadaOperatorPass: env('OMADA_OPERATOR_PASS', ''),
   omadaTimeUnit: env('OMADA_TIME_UNIT', 'ms').toLowerCase(),
-  omadaAllowSelfSigned: env('OMADA_ALLOW_SELF_SIGNED', 'true').toLowerCase() !== 'false'
+  omadaAllowSelfSigned: env('OMADA_ALLOW_SELF_SIGNED', 'true').toLowerCase() !== 'false',
+  strictHardwareMac: env('STRICT_HARDWARE_MAC', 'false').toLowerCase() === 'true',
+  adminAllowIps: env('ADMIN_ALLOW_IPS', '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean)
 };

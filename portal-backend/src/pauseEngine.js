@@ -84,6 +84,7 @@ export class PauseEngine {
     this.db = db;
     this.omada = omadaClient;
     this.activeLocks = new Set();
+    this.arpCache = { map: new Map(), fetchedAt: 0, pending: null };
   }
 
   async withLock(key, fn) {
@@ -167,28 +168,50 @@ export class PauseEngine {
   }
 
   /**
-   * Look up a LAN client's hardware MAC address directly from the host OS ARP table.
-   * Note: On Windows, `arp -a` must be called with NO IP argument (passing an IP on
-   * Windows filters by local interface IP rather than remote peer IP).
+   * Parse `arp -a` output into a Map<IPv4, MAC> with a 4-second cache and in-flight
+   * deduplication so concurrent portal refreshes never spawn redundant OS processes.
+   * Note: On Windows, `arp -a` must be called with NO IP argument.
    */
-  lookupMacFromArp(rawIp) {
-    const ip = String(rawIp || '').replace(/^::ffff:/, '').trim();
-    if (!/^\d{1,3}(\.\d{1,3}){3}$/.test(ip) || ip === '127.0.0.1') {
-      return Promise.resolve('');
+  _fetchArpTable() {
+    const now = Date.now();
+    if (now - this.arpCache.fetchedAt < 4000) {
+      return Promise.resolve(this.arpCache.map);
     }
-    const args = process.platform === 'win32' ? ['-a'] : ['-n', ip];
-    return new Promise((resolve) => {
+    if (this.arpCache.pending) {
+      return this.arpCache.pending;
+    }
+    const args = process.platform === 'win32' ? ['-a'] : ['-an'];
+    this.arpCache.pending = new Promise((resolve) => {
       execFile('arp', args, { timeout: 2000 }, (err, stdout) => {
-        if (err || !stdout) return resolve('');
-        const escaped = ip.replace(/\./g, '\\.');
-        const lineRe = new RegExp(`(?:^|\\s|\\()${escaped}(?:\\)|\\s)[^\\r\\n]*?([0-9a-fA-F]{2}[:-](?:[0-9a-fA-F]{2}[:-]){4}[0-9a-fA-F]{2})`, 'm');
-        const match = stdout.match(lineRe);
-        if (!match) return resolve('');
-        const mac = normalizeMac(match[1]);
-        if (mac) this.touchClientIp(mac, ip);
-        resolve(mac);
+        const nextMap = new Map();
+        if (!err && stdout) {
+          const re = /(\d{1,3}(?:\.\d{1,3}){3})[^\r\n]*?([0-9a-fA-F]{2}[:-](?:[0-9a-fA-F]{2}[:-]){4}[0-9a-fA-F]{2})/g;
+          let m;
+          while ((m = re.exec(stdout)) !== null) {
+            const mac = normalizeMac(m[2]);
+            if (mac && mac !== 'FF-FF-FF-FF-FF-FF') {
+              nextMap.set(m[1], mac);
+            }
+          }
+        }
+        this.arpCache.map = nextMap;
+        this.arpCache.fetchedAt = Date.now();
+        this.arpCache.pending = null;
+        resolve(nextMap);
       });
     });
+    return this.arpCache.pending;
+  }
+
+  async lookupMacFromArp(rawIp) {
+    const ip = String(rawIp || '').replace(/^::ffff:/, '').trim();
+    if (!/^\d{1,3}(\.\d{1,3}){3}$/.test(ip) || ip === '127.0.0.1') {
+      return '';
+    }
+    const map = await this._fetchArpTable();
+    const mac = map.get(ip) || '';
+    if (mac) this.touchClientIp(mac, ip);
+    return mac;
   }
 
   /**
@@ -691,9 +714,10 @@ export class PauseEngine {
     };
   }
 
-  claimGift(clientMac) {
+  claimGift(clientMac, clientIp = '', enforceIpCap = false) {
     const settings = getSettings(this.db);
     const mac = normalizeMac(clientMac);
+    const ip = String(clientIp || '').replace(/^::ffff:/, '').trim();
     if (!mac) throw Object.assign(new Error('Missing or invalid client MAC address.'), { statusCode: 400 });
     if (!settings.giftEnabled) throw Object.assign(new Error('Holiday gift promo is currently disabled.'), { statusCode: 403 });
     if (isPastValidDate(settings.giftValidUntil)) {
@@ -712,6 +736,19 @@ export class PauseEngine {
       };
     }
 
+    // In live mode, block rapid MAC-randomization repeat claims from the same LAN IP within 24 hours
+    if (enforceIpCap && ip && ip !== '127.0.0.1' && ip !== '::1') {
+      const recentIpClaim = this.db
+        .prepare('SELECT voucher_code FROM gift_claims WHERE client_ip = ? AND claimed_at >= ? LIMIT 1')
+        .get(ip, Date.now() - 24 * 3600 * 1000);
+      if (recentIpClaim) {
+        throw Object.assign(
+          new Error('A holiday gift has already been claimed from this connection today.'),
+          { statusCode: 429 }
+        );
+      }
+    }
+
     // Atomically reserve 1 unused gift voucher for this MAC
     this.db.exec('BEGIN IMMEDIATE');
     try {
@@ -725,7 +762,9 @@ export class PauseEngine {
       }
 
       const now = Date.now();
-      this.db.prepare('INSERT INTO gift_claims (client_mac, voucher_code, claimed_at) VALUES (?, ?, ?)').run(mac, nextGift.code, now);
+      this.db
+        .prepare('INSERT INTO gift_claims (client_mac, voucher_code, claimed_at, client_ip) VALUES (?, ?, ?, ?)')
+        .run(mac, nextGift.code, now, ip || null);
       this.db.prepare('UPDATE vouchers SET assigned_mac = ? WHERE code = ?').run(mac, nextGift.code);
       this.db.exec('COMMIT');
 
@@ -797,6 +836,57 @@ export class PauseEngine {
       throw err;
     }
     return created;
+  }
+
+  async adminUnbindVoucher(code) {
+    const voucher = this.db.prepare('SELECT * FROM vouchers WHERE code = ?').get(code);
+    if (!voucher) throw Object.assign(new Error('Voucher not found.'), { statusCode: 404 });
+    if (voucher.status !== 'active' && voucher.status !== 'paused') {
+      throw Object.assign(new Error('Only active or paused sessions can be unbound.'), { statusCode: 409 });
+    }
+
+    const now = Date.now();
+    const remainingSeconds = voucher.status === 'active'
+      ? Math.max(0, Math.ceil(((voucher.expires_at || 0) - now) / 1000))
+      : Math.max(0, Number(voucher.remaining_seconds || 0));
+
+    if (remainingSeconds <= 0) {
+      this.db.prepare(`UPDATE vouchers SET status = 'expired', remaining_seconds = 0, paused_at = NULL WHERE code = ?`).run(code);
+      throw Object.assign(new Error('This voucher has no remaining time left.'), { statusCode: 410 });
+    }
+
+    if (voucher.assigned_mac && voucher.status === 'active') {
+      try {
+        await this.omada.unauthorizeClient(this.mergeStoredContext(voucher, { clientMac: voucher.assigned_mac }));
+      } catch {
+        // Still proceed to unbind in DB
+      }
+    }
+
+    this.db.prepare(`
+      UPDATE vouchers
+      SET status = 'unused',
+          assigned_mac = NULL,
+          last_ip = NULL,
+          activated_at = NULL,
+          expires_at = NULL,
+          paused_at = NULL,
+          duration_seconds = ?,
+          remaining_seconds = ?
+      WHERE code = ?
+    `).run(remainingSeconds, remainingSeconds, code);
+
+    this.db.prepare(`
+      INSERT INTO pause_logs (voucher_code, client_mac, action, paused_duration_seconds, added_seconds, remaining_seconds, new_expires_at, created_at)
+      VALUES (?, ?, 'unbind', 0, 0, ?, NULL, ?)
+    `).run(code, voucher.assigned_mac || 'UNKNOWN', remainingSeconds, now);
+
+    return {
+      ok: true,
+      code,
+      remainingSeconds,
+      message: `Unbound ${code} (${formatDuration(remainingSeconds)} preserved). Customer can now re-enter this code on their device.`
+    };
   }
 
   async adminRevokeVoucher(code) {

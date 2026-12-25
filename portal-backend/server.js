@@ -28,7 +28,13 @@ const ALLOWED_THEME_ASSETS = new Map([
   ['/assets/normal/img/everyday-backdrop.jpg', path.join(PORTAL_ASSETS_ROOT, 'normal', 'img', 'everyday-backdrop.jpg')]
 ]);
 
-function readJsonBody(req, maxBytes = 64 * 1024) {
+function readJsonBody(req, maxBytes = 64 * 1024, { requireJsonContentType = true } = {}) {
+  if (requireJsonContentType) {
+    const ct = String(req.headers['content-type'] || '').toLowerCase();
+    if (!ct.includes('application/json')) {
+      return Promise.reject(Object.assign(new Error('Content-Type must be application/json.'), { statusCode: 415 }));
+    }
+  }
   return new Promise((resolve, reject) => {
     const chunks = [];
     let size = 0;
@@ -56,7 +62,8 @@ function readJsonBody(req, maxBytes = 64 * 1024) {
 const SECURITY_HEADERS = {
   'X-Content-Type-Options': 'nosniff',
   'X-Frame-Options': 'SAMEORIGIN',
-  'Referrer-Policy': 'same-origin'
+  'Referrer-Policy': 'same-origin',
+  'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'self'; base-uri 'self'; form-action 'self'"
 };
 
 function sendJson(res, statusCode, payload, extraHeaders = {}) {
@@ -144,8 +151,8 @@ function safeCompare(a, b) {
 
 export function createPortalServer(overrides = {}) {
   const cfg = { ...config, ...overrides };
-  const db = initDatabase(cfg.dbPath, cfg.defaultTheme);
   const omada = new OmadaClient(cfg);
+  const db = initDatabase(cfg.dbPath, cfg.defaultTheme, { seedDemo: omada.isDemo() });
   const engine = new PauseEngine(db, omada);
   const backups = new BackupManager(db, cfg.dbPath, 7);
 
@@ -161,15 +168,35 @@ export function createPortalServer(overrides = {}) {
   const rateLimiter = new RateLimiter();
 
   const isSameOriginRequest = (req) => {
+    const reqHost = String(req.headers.host || '').toLowerCase();
     const origin = req.headers.origin;
-    if (!origin) return true;
-    try {
-      const originHost = new URL(origin).host.toLowerCase();
-      const reqHost = String(req.headers.host || '').toLowerCase();
-      return originHost === reqHost;
-    } catch {
-      return false;
+    if (origin) {
+      try {
+        return new URL(origin).host.toLowerCase() === reqHost;
+      } catch {
+        return false;
+      }
     }
+    const referer = req.headers.referer;
+    if (referer) {
+      try {
+        return new URL(referer).host.toLowerCase() === reqHost;
+      } catch {
+        return false;
+      }
+    }
+    return true;
+  };
+
+  const adminAllowSet = new Set(
+    (Array.isArray(cfg.adminAllowIps) ? cfg.adminAllowIps : [])
+      .map((ip) => String(ip).replace(/^::ffff:/, '').trim())
+      .filter(Boolean)
+  );
+  const isAdminIpAllowed = (ip) => {
+    if (adminAllowSet.size === 0) return true;
+    const clean = String(ip || '').replace(/^::ffff:/, '').trim();
+    return adminAllowSet.has(clean);
   };
 
   const signAdminCookie = (expMs) => {
@@ -215,6 +242,11 @@ export function createPortalServer(overrides = {}) {
       const pathname = url.pathname;
       const method = req.method || 'GET';
 
+      const getClientIp = () => {
+        const raw = req.socket?.remoteAddress || '';
+        return String(raw).replace(/^::ffff:/, '').trim();
+      };
+
       // Static theme images shared from existing optimized folders
       if (method === 'GET' && ALLOWED_THEME_ASSETS.has(pathname)) {
         sendFile(res, ALLOWED_THEME_ASSETS.get(pathname), 'public, max-age=86400');
@@ -231,6 +263,11 @@ export function createPortalServer(overrides = {}) {
         return;
       }
       if (method === 'GET' && (pathname === '/admin' || pathname === '/admin/')) {
+        if (!isAdminIpAllowed(getClientIp())) {
+          res.writeHead(403, { ...SECURITY_HEADERS, 'Content-Type': 'text/plain; charset=utf-8' });
+          res.end('Admin dashboard is restricted to authorized management IPs.');
+          return;
+        }
         sendFile(res, path.join(publicDir, 'admin.html'), 'no-cache');
         return;
       }
@@ -244,11 +281,6 @@ export function createPortalServer(overrides = {}) {
         sendFile(res, resolved, 'no-cache');
         return;
       }
-
-      const getClientIp = () => {
-        const raw = req.socket?.remoteAddress || '';
-        return String(raw).replace(/^::ffff:/, '').trim();
-      };
 
       const DEMO_MACS = new Set(['AA-BB-CC-11-22-01', 'AA-BB-CC-11-22-02', 'AA-BB-CC-11-22-03']);
 
@@ -276,8 +308,8 @@ export function createPortalServer(overrides = {}) {
           return fromOmada;
         }
 
-        // 3. Fallback for routed/Layer-3 topologies where ARP/client lookup is unavailable
-        if (clean) {
+        // 3. Fallback for routed/Layer-3 topologies (disabled when STRICT_HARDWARE_MAC=true)
+        if (!cfg.strictHardwareMac && clean) {
           engine.touchClientIp(clean, ip);
           return clean;
         }
@@ -285,7 +317,19 @@ export function createPortalServer(overrides = {}) {
       };
 
       // === CUSTOMER PORTAL API ===
+      if (pathname.startsWith('/api/portal/') && method !== 'GET') {
+        if (!isSameOriginRequest(req)) {
+          sendJson(res, 403, { ok: false, error: 'Cross-origin request blocked.' });
+          return;
+        }
+      }
+
       if (method === 'GET' && pathname === '/api/portal/state') {
+        const stateRl = rateLimiter.check(`state:${getClientIp()}`, 60, 60 * 1000);
+        if (!stateRl.allowed) {
+          sendJson(res, 429, { ok: false, error: `Too many refresh requests. Please wait ${stateRl.retrySec}s.` });
+          return;
+        }
         const settings = getSettings(db);
         const clientMac = await resolveClientMac(url.searchParams.get('clientMac') || url.searchParams.get('cid') || '');
         const previewTheme = url.searchParams.get('theme');
@@ -319,48 +363,72 @@ export function createPortalServer(overrides = {}) {
       }
 
       if (method === 'POST' && pathname === '/api/portal/redeem') {
-        const rl = rateLimiter.check(`redeem:${getClientIp()}`, 12, 60 * 1000);
+        const ip = getClientIp();
+        const failKey = `redeem_fail:${ip}`;
+        const failRl = rateLimiter.check(failKey, 5, 5 * 60 * 1000, false);
+        if (!failRl.allowed) {
+          sendJson(res, 429, { ok: false, error: `Too many wrong voucher codes. Please try again in ${Math.ceil(failRl.retrySec / 60)} min.` });
+          return;
+        }
+        const rl = rateLimiter.check(`redeem:${ip}`, 12, 60 * 1000);
         if (!rl.allowed) {
           sendJson(res, 429, { ok: false, error: `Too many voucher attempts. Please wait ${rl.retrySec}s.` });
           return;
         }
         const body = await readJsonBody(req);
-        const result = await engine.redeemVoucher(body.code, {
-          clientMac: await resolveClientMac(body.clientMac || body.cid),
-          clientIp: getClientIp(),
-          apMac: body.apMac || body.ap,
-          gatewayMac: body.gatewayMac,
-          ssidName: body.ssidName || body.ssid,
-          radioId: body.radioId,
-          vid: body.vid,
-          site: body.site
-        });
-        sendJson(res, 200, {
-          ok: true,
-          ...result,
-          redirectUrl: body.originUrl || body.redirectUrl || null
-        });
+        try {
+          const result = await engine.redeemVoucher(body.code, {
+            clientMac: await resolveClientMac(body.clientMac || body.cid),
+            clientIp: ip,
+            apMac: body.apMac || body.ap,
+            gatewayMac: body.gatewayMac,
+            ssidName: body.ssidName || body.ssid,
+            radioId: body.radioId,
+            vid: body.vid,
+            site: body.site
+          });
+          sendJson(res, 200, {
+            ok: true,
+            ...result,
+            redirectUrl: body.originUrl || body.redirectUrl || null
+          });
+        } catch (err) {
+          if (err.statusCode === 404) rateLimiter.record(failKey);
+          throw err;
+        }
         return;
       }
 
       if (method === 'POST' && pathname === '/api/portal/topup') {
-        const rl = rateLimiter.check(`redeem:${getClientIp()}`, 12, 60 * 1000);
+        const ip = getClientIp();
+        const failKey = `redeem_fail:${ip}`;
+        const failRl = rateLimiter.check(failKey, 5, 5 * 60 * 1000, false);
+        if (!failRl.allowed) {
+          sendJson(res, 429, { ok: false, error: `Too many wrong voucher codes. Please try again in ${Math.ceil(failRl.retrySec / 60)} min.` });
+          return;
+        }
+        const rl = rateLimiter.check(`redeem:${ip}`, 12, 60 * 1000);
         if (!rl.allowed) {
           sendJson(res, 429, { ok: false, error: `Too many voucher attempts. Please wait ${rl.retrySec}s.` });
           return;
         }
         const body = await readJsonBody(req);
-        const result = await engine.topUpVoucher(body.code, {
-          clientMac: await resolveClientMac(body.clientMac || body.cid),
-          clientIp: getClientIp(),
-          apMac: body.apMac || body.ap,
-          gatewayMac: body.gatewayMac,
-          ssidName: body.ssidName || body.ssid,
-          radioId: body.radioId,
-          vid: body.vid,
-          site: body.site
-        });
-        sendJson(res, 200, { ok: true, ...result });
+        try {
+          const result = await engine.topUpVoucher(body.code, {
+            clientMac: await resolveClientMac(body.clientMac || body.cid),
+            clientIp: ip,
+            apMac: body.apMac || body.ap,
+            gatewayMac: body.gatewayMac,
+            ssidName: body.ssidName || body.ssid,
+            radioId: body.radioId,
+            vid: body.vid,
+            site: body.site
+          });
+          sendJson(res, 200, { ok: true, ...result });
+        } catch (err) {
+          if (err.statusCode === 404) rateLimiter.record(failKey);
+          throw err;
+        }
         return;
       }
 
@@ -407,18 +475,27 @@ export function createPortalServer(overrides = {}) {
       }
 
       if (method === 'POST' && pathname === '/api/portal/gift/claim') {
-        const rl = rateLimiter.check(`gift:${getClientIp()}`, 5, 60 * 1000);
+        const ip = getClientIp();
+        const rl = rateLimiter.check(`gift:${ip}`, 5, 60 * 1000);
         if (!rl.allowed) {
           sendJson(res, 429, { ok: false, error: 'Too many gift requests. Please wait a moment.' });
           return;
         }
         const body = await readJsonBody(req);
-        const claim = engine.claimGift(await resolveClientMac(body.clientMac || body.cid));
+        const claim = engine.claimGift(
+          await resolveClientMac(body.clientMac || body.cid),
+          ip,
+          !omada.isDemo()
+        );
         sendJson(res, 200, { ok: true, ...claim });
         return;
       }
 
       // === ADMIN AUTH & MANAGEMENT API ===
+      if (pathname.startsWith('/api/admin/') && !isAdminIpAllowed(getClientIp())) {
+        sendJson(res, 403, { ok: false, error: 'Admin API is restricted to authorized management IPs.' });
+        return;
+      }
       if (method === 'POST' && pathname === '/api/admin/login') {
         if (!isSameOriginRequest(req)) {
           sendJson(res, 403, { ok: false, error: 'Cross-origin request blocked.' });
@@ -448,6 +525,10 @@ export function createPortalServer(overrides = {}) {
       }
 
       if (method === 'POST' && pathname === '/api/admin/logout') {
+        if (!isSameOriginRequest(req)) {
+          sendJson(res, 403, { ok: false, error: 'Cross-origin request blocked.' });
+          return;
+        }
         sendJson(
           res,
           200,
@@ -679,6 +760,13 @@ export function createPortalServer(overrides = {}) {
           return;
         }
 
+        if (method === 'POST' && pathname === '/api/admin/session/unbind') {
+          const body = await readJsonBody(req);
+          const result = await engine.adminUnbindVoucher(String(body.code || '').trim());
+          sendJson(res, 200, { ok: true, ...result });
+          return;
+        }
+
         if (method === 'POST' && pathname === '/api/admin/session/revoke') {
           const body = await readJsonBody(req);
           const result = await engine.adminRevokeVoucher(String(body.code || '').trim());
@@ -699,6 +787,10 @@ export function createPortalServer(overrides = {}) {
       sendJson(res, status, { ok: false, error: err.message || 'Internal server error' });
     }
   });
+
+  server.headersTimeout = 15000;
+  server.requestTimeout = 30000;
+  server.keepAliveTimeout = 5000;
 
   server.on('close', () => {
     clearInterval(sweepTimer);
@@ -723,7 +815,11 @@ if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(ROOT_DIR, 
     console.log(`  Portal : http://${displayHost}${portSuffix}/`);
     console.log(`  Admin  : http://${displayHost}${portSuffix}/admin`);
     const mdnsSock = startMdnsResponder('kendra.local');
-    server.on('close', () => {
+    server.headersTimeout = 15000;
+  server.requestTimeout = 30000;
+  server.keepAliveTimeout = 5000;
+
+  server.on('close', () => {
       try { mdnsSock.close(); } catch {}
     });
   });

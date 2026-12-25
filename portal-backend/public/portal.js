@@ -1,4 +1,15 @@
 (function () {
+  function sanitizeHttpUrl(raw) {
+    if (!raw || typeof raw !== 'string') return '';
+    try {
+      const parsed = new URL(raw.trim());
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+        return parsed.href;
+      }
+    } catch {}
+    return '';
+  }
+
   const qs = new URLSearchParams(window.location.search);
   const urlCtx = {
     clientMac: qs.get('clientMac') || qs.get('cid') || '',
@@ -8,7 +19,7 @@
     radioId: qs.get('radioId') || qs.get('rid') || '',
     vid: qs.get('vid') || '',
     site: qs.get('site') || '',
-    originUrl: qs.get('originUrl') || qs.get('redirectUrl') || ''
+    originUrl: sanitizeHttpUrl(qs.get('originUrl') || qs.get('redirectUrl') || '')
   };
   let savedOmadaCtx = {};
   try {
@@ -194,7 +205,7 @@
       el.btnPause.hidden = isPaused;
       el.btnResume.hidden = !isPaused;
       el.btnBrowse.hidden = isPaused;
-      if (omadaCtx.originUrl) el.btnBrowse.href = omadaCtx.originUrl;
+      el.btnBrowse.href = sanitizeHttpUrl(omadaCtx.originUrl) || 'https://www.google.com';
 
       const maxPauses = Number(s.maxPausesPerVoucher ?? state.maxPausesPerVoucher ?? 0);
       const usedPauses = Number(s.pauseCount || 0);

@@ -18,7 +18,7 @@ const DEMO_VOUCHERS = [
   { code: 'TEST2M', duration: 2 * 60, price: 0, note: '2 Minutes Quick Test' }
 ];
 
-export function initDatabase(dbPath, defaultTheme = 'christmas-newyear') {
+export function initDatabase(dbPath, defaultTheme = 'christmas-newyear', { seedDemo = true } = {}) {
   fs.mkdirSync(path.dirname(dbPath), { recursive: true });
   const db = new DatabaseSync(dbPath);
   db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;');
@@ -69,7 +69,8 @@ export function initDatabase(dbPath, defaultTheme = 'christmas-newyear') {
     CREATE TABLE IF NOT EXISTS gift_claims (
       client_mac TEXT PRIMARY KEY,
       voucher_code TEXT NOT NULL UNIQUE,
-      claimed_at INTEGER NOT NULL
+      claimed_at INTEGER NOT NULL,
+      client_ip TEXT
     );
 
     CREATE TABLE IF NOT EXISTS pause_logs (
@@ -85,6 +86,13 @@ export function initDatabase(dbPath, defaultTheme = 'christmas-newyear') {
     );
   `);
 
+  // Safe migration: add client_ip column to gift_claims for 24h per-IP anti-randomization guard
+  const giftCols = db.prepare('PRAGMA table_info(gift_claims)').all();
+  if (!giftCols.some((c) => c.name === 'client_ip')) {
+    db.exec('ALTER TABLE gift_claims ADD COLUMN client_ip TEXT');
+  }
+  db.exec('CREATE INDEX IF NOT EXISTS idx_gift_claims_ip_time ON gift_claims(client_ip, claimed_at);');
+
   const setDefault = db.prepare('INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)');
   setDefault.run('active_theme', defaultTheme);
   setDefault.run('gift_enabled', '1');
@@ -95,7 +103,7 @@ export function initDatabase(dbPath, defaultTheme = 'christmas-newyear') {
 
   const now = Date.now();
   const voucherCount = db.prepare('SELECT COUNT(*) AS n FROM vouchers').get().n;
-  if (voucherCount === 0) {
+  if (seedDemo && voucherCount === 0) {
     const insertVoucher = db.prepare(`
       INSERT OR IGNORE INTO vouchers (
         code, duration_seconds, price_php, note, is_gift, status,
