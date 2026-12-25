@@ -295,7 +295,7 @@ try {
   assert.equal(portalNonJson.status, 415, 'Non-JSON Content-Type on portal POST must return 415');
   console.log('PASS 16: Portal CSRF (Origin, Referer, strict JSON Content-Type) and CSP verified');
 
-  // 17. Admin Unbind MAC preserves remaining time for a rotated-MAC device
+  // 17. Admin Unbind MAC preserves remaining time for a rotated-MAC device (paid + gift safe)
   const macD = 'AA-BB-CC-11-22-04';
   const unbindRes = await req('/api/admin/session/unbind', 'POST', { code: 'DEMO5H' }, adminCookie);
   assert.equal(unbindRes.status, 200);
@@ -304,7 +304,16 @@ try {
   assert.equal(rebindOnNewMac.status, 200);
   assert.equal(rebindOnNewMac.json.session.clientMac, macD);
   assert.ok(rebindOnNewMac.json.session.remainingSeconds > 100000);
-  console.log('PASS 17: Admin Unbind MAC cleanly transfers remaining time to rotated MAC');
+
+  // Also ensure unbinding an active gift voucher never re-enters the public gift pool or collides in gift_claims
+  const redeemGiftC = await req('/api/portal/redeem', 'POST', { code: giftC.json.code, clientMac: macC });
+  assert.equal(redeemGiftC.status, 200);
+  const unbindGiftC = await req('/api/admin/session/unbind', 'POST', { code: giftC.json.code }, adminCookie);
+  assert.equal(unbindGiftC.status, 200);
+  const giftD = await req('/api/portal/gift/claim', 'POST', { clientMac: macD });
+  assert.equal(giftD.status, 200);
+  assert.notEqual(giftD.json.code, giftC.json.code, 'Unbound gift voucher must NOT be re-dispensed to another MAC');
+  console.log('PASS 17: Admin Unbind MAC cleanly transfers remaining time (paid & gift-pool safe)');
 
   // 18. Escalating failed voucher guess lockout (5 wrong codes -> 429 cooldown)
   for (let i = 0; i < 5; i++) {

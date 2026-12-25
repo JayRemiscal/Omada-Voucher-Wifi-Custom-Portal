@@ -694,7 +694,11 @@ export class PauseEngine {
     const mac = normalizeMac(clientMac);
     const expired = isPastValidDate(settings.giftValidUntil);
     const availableCount = this.db
-      .prepare(`SELECT COUNT(*) AS n FROM vouchers WHERE is_gift = 1 AND status = 'unused' AND assigned_mac IS NULL`)
+      .prepare(`
+        SELECT COUNT(*) AS n FROM vouchers
+        WHERE is_gift = 1 AND status = 'unused' AND assigned_mac IS NULL
+          AND code NOT IN (SELECT voucher_code FROM gift_claims)
+      `)
       .get().n;
 
     let claimed = null;
@@ -753,7 +757,12 @@ export class PauseEngine {
     this.db.exec('BEGIN IMMEDIATE');
     try {
       const nextGift = this.db
-        .prepare(`SELECT code, duration_seconds FROM vouchers WHERE is_gift = 1 AND status = 'unused' AND assigned_mac IS NULL ORDER BY created_at ASC, code ASC LIMIT 1`)
+        .prepare(`
+          SELECT code, duration_seconds FROM vouchers
+          WHERE is_gift = 1 AND status = 'unused' AND assigned_mac IS NULL
+            AND code NOT IN (SELECT voucher_code FROM gift_claims)
+          ORDER BY created_at ASC, code ASC LIMIT 1
+        `)
         .get();
 
       if (!nextGift) {

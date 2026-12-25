@@ -155,7 +155,7 @@
     } else {
       logsBody.innerHTML = data.pauseLogs.map((l) => {
         const cls =
-          l.action === 'topup' ? 'topup'
+          (l.action === 'topup' || l.action === 'unbind') ? 'topup'
             : (l.action === 'resume' || l.action === 'activate') ? 'active'
             : l.action === 'pause' ? 'paused'
             : 'expired';

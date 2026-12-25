@@ -556,7 +556,7 @@ export function createPortalServer(overrides = {}) {
           const counts = db.prepare(`
             SELECT
               SUM(CASE WHEN status = 'unused' AND is_gift = 0 THEN 1 ELSE 0 END) AS unusedPaid,
-              SUM(CASE WHEN status = 'unused' AND is_gift = 1 AND assigned_mac IS NULL THEN 1 ELSE 0 END) AS unusedGifts,
+              SUM(CASE WHEN status = 'unused' AND is_gift = 1 AND assigned_mac IS NULL AND code NOT IN (SELECT voucher_code FROM gift_claims) THEN 1 ELSE 0 END) AS unusedGifts,
               SUM(CASE WHEN status = 'active' THEN 1 ELSE 0 END) AS activeSessions,
               SUM(CASE WHEN status = 'paused' THEN 1 ELSE 0 END) AS pausedSessions,
               SUM(CASE WHEN status = 'expired' THEN 1 ELSE 0 END) AS expiredVouchers,
