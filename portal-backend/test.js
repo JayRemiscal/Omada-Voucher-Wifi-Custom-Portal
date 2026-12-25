@@ -346,6 +346,73 @@ try {
   }
   console.log('PASS 19: Clean LIVE DB seeding and ADMIN_ALLOW_IPS restriction verified');
 
+  // 20. Direct Chrome login (no Omada query params) auto-enriches site/AP/SSID/radioId + retries band 0->1
+  const directDbPath = path.join(tmpDir, 'direct-chrome.db');
+  const directSrv = createPortalServer({
+    dbPath: directDbPath,
+    omadaMode: 'demo',
+    adminPassword: 'direct-test-password'
+  });
+  await new Promise((resolve) => directSrv.server.listen(0, '127.0.0.1', resolve));
+  try {
+    const dPort = directSrv.server.address().port;
+    const dReq = async (route, method = 'GET', body = null) => {
+      const headers = { Accept: 'application/json' };
+      if (body !== null) headers['Content-Type'] = 'application/json';
+      const r = await fetch(`http://127.0.0.1:${dPort}${route}`, {
+        method, headers, body: body !== null ? JSON.stringify(body) : undefined
+      });
+      return { status: r.status, json: await r.json() };
+    };
+
+    // First user connects via Omada captive portal popup (with full Omada parameters)
+    const popupRedeem = await dReq('/api/portal/redeem', 'POST', {
+      code: 'DEMO5H',
+      clientMac: 'AA-BB-CC-11-22-05',
+      apMac: 'CC-BA-BD-50-50-DC',
+      ssidName: 'Kendra Voucher WiFi',
+      radioId: 0,
+      site: '6a6f28b1d12b1b4da2c112c9'
+    });
+    assert.equal(popupRedeem.status, 200);
+
+    // Second user opens Chrome directly (NO apMac, NO ssidName, NO radioId, NO site)
+    const chromeRedeem = await dReq('/api/portal/redeem', 'POST', {
+      code: 'DEMO10H',
+      clientMac: 'AA-BB-CC-11-22-06'
+    });
+    assert.equal(chromeRedeem.status, 200);
+    const savedRow = directSrv.db.prepare('SELECT ap_mac, ssid_name, radio_id, site FROM vouchers WHERE code = ?').get('DEMO10H');
+    assert.equal(savedRow.ap_mac, 'CC-BA-BD-50-50-DC');
+    assert.equal(savedRow.ssid_name, 'Kendra Voucher WiFi');
+    assert.equal(savedRow.radio_id, 0);
+    assert.equal(savedRow.site, '6a6f28b1d12b1b4da2c112c9');
+
+    // Also verify live Omada band-roaming retry (tries radioId 0, fails, retries radioId 1, succeeds)
+    const triedRadios = [];
+    directSrv.omada.mode = 'live';
+    directSrv.omada.resolveSiteKey = async (s) => s || '6a6f28b1d12b1b4da2c112c9';
+    directSrv.omada.authenticatedPost = async (_path, payload) => {
+      triedRadios.push(payload.radioId);
+      if (payload.radioId === 1) return { status: 200, json: { errorCode: 0, result: {} } };
+      return { status: 200, json: { errorCode: -41502, msg: 'Failed to authenticate.' } };
+    };
+    const bandRes = await directSrv.omada.authorizeClient({
+      clientMac: 'AA-BB-CC-11-22-07',
+      apMac: 'CC-BA-BD-50-50-DC',
+      ssidName: 'Kendra Voucher WiFi',
+      site: '6a6f28b1d12b1b4da2c112c9',
+      radioId: 0,
+      radioIdInferred: true
+    }, 3600);
+    assert.equal(bandRes.ok, true);
+    assert.equal(bandRes.radioId, 1);
+    assert.deepEqual(triedRadios, [0, 1]);
+  } finally {
+    await new Promise((resolve) => directSrv.server.close(resolve));
+  }
+  console.log('PASS 20: Direct Chrome login auto-enriches Omada site/AP/SSID/radioId and retries 2.4/5 GHz band');
+
   // 9. Admin brute-force lockout after 5 wrong passwords (run last since it locks this IP)
   for (let i = 0; i < 5; i++) {
     const bad = await req('/api/admin/login', 'POST', { password: `wrong-${i}` });
@@ -355,7 +422,7 @@ try {
   assert.equal(locked.status, 429, 'Admin login should lock out after 5 failed attempts');
   console.log('PASS 9: Admin brute-force login lockout verified');
 
-  console.log('\nALL 19 SECURITY, PAUSE/RESUME & UPGRADE TESTS PASSED SUCCESSFULLY!');
+  console.log('\nALL 20 SECURITY, PAUSE/RESUME & UPGRADE TESTS PASSED SUCCESSFULLY!');
 } finally {
   await new Promise((resolve) => server.close(resolve));
   fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });

@@ -80,11 +80,117 @@ function isPastValidDate(validUntil) {
 }
 
 export class PauseEngine {
-  constructor(db, omadaClient) {
+  constructor(db, omadaClient, omadaDefaults = {}) {
     this.db = db;
     this.omada = omadaClient;
+    this.omadaDefaults = omadaDefaults || {};
     this.activeLocks = new Set();
     this.arpCache = { map: new Map(), fetchedAt: 0, pending: null };
+    this.recentRedirectCtx = new Map();
+  }
+
+  /**
+   * Cache Omada redirect query params per client MAC (captured when the phone's OS
+   * captive portal probe hits `/` or `/api/portal/state`) so direct browser visits
+   * still know this device's exact apMac, ssidName, radioId, and Omada site key.
+   */
+  rememberRedirectContext(rawMac, rawCtx = {}) {
+    const mac = normalizeMac(rawMac);
+    if (!mac) return;
+    const apMac = normalizeMac(rawCtx.apMac || '');
+    const gatewayMac = normalizeMac(rawCtx.gatewayMac || '');
+    const ssidName = typeof rawCtx.ssidName === 'string' ? rawCtx.ssidName.trim().slice(0, 64) : '';
+    const site = typeof rawCtx.site === 'string' ? rawCtx.site.trim().slice(0, 64) : '';
+    const radioId = rawCtx.radioId !== undefined && rawCtx.radioId !== null && rawCtx.radioId !== '' && !Number.isNaN(Number(rawCtx.radioId))
+      ? Number(rawCtx.radioId)
+      : undefined;
+    const vid = rawCtx.vid !== undefined && rawCtx.vid !== null && rawCtx.vid !== '' && !Number.isNaN(Number(rawCtx.vid))
+      ? Number(rawCtx.vid)
+      : undefined;
+
+    if (!apMac && !gatewayMac && !ssidName && !site && radioId === undefined) return;
+    if (this.recentRedirectCtx.size > 500) {
+      const oldestKey = this.recentRedirectCtx.keys().next().value;
+      if (oldestKey) this.recentRedirectCtx.delete(oldestKey);
+    }
+    const prev = this.recentRedirectCtx.get(mac) || {};
+    this.recentRedirectCtx.set(mac, {
+      apMac: apMac || prev.apMac || '',
+      gatewayMac: gatewayMac || prev.gatewayMac || '',
+      ssidName: ssidName || prev.ssidName || '',
+      site: site || prev.site || '',
+      radioId: radioId !== undefined ? radioId : prev.radioId,
+      vid: vid !== undefined ? vid : prev.vid,
+      seenAt: Date.now()
+    });
+  }
+
+  /**
+   * Read the most recent Omada-verified site/AP/SSID context from past authorized vouchers
+   * (plus optional `.env` overrides). Safe from spoofing because vouchers only persist
+   * context after a real Omada authorization succeeded.
+   */
+  getVerifiedSiteDefaults() {
+    const row = this.db
+      .prepare(`
+        SELECT ap_mac, gateway_mac, ssid_name, radio_id, vid, site
+        FROM vouchers
+        WHERE site IS NOT NULL AND (ap_mac IS NOT NULL OR gateway_mac IS NOT NULL)
+        ORDER BY activated_at DESC
+        LIMIT 1
+      `)
+      .get();
+
+    const envRadio = this.omadaDefaults.omadaRadioId;
+    const parsedEnvRadio = envRadio !== undefined && envRadio !== null && envRadio !== '' && !Number.isNaN(Number(envRadio))
+      ? Number(envRadio)
+      : undefined;
+
+    return {
+      apMac: normalizeMac(this.omadaDefaults.omadaApMac || '') || (row?.ap_mac || ''),
+      gatewayMac: row?.gateway_mac || '',
+      ssidName: (this.omadaDefaults.omadaSsid || '').trim() || (row?.ssid_name || ''),
+      radioId: parsedEnvRadio !== undefined ? parsedEnvRadio : (row?.radio_id !== null && row?.radio_id !== undefined ? Number(row.radio_id) : 0),
+      vid: row?.vid !== null && row?.vid !== undefined ? Number(row.vid) : undefined,
+      site: row?.site || ''
+    };
+  }
+
+  /**
+   * Fill missing Omada extPortal/auth parameters (site key, apMac, ssidName, radioId)
+   * when a customer opens the portal directly in Chrome without Omada's query params.
+   */
+  enrichOmadaContext(incoming = {}, voucher = null) {
+    const mac = normalizeMac(incoming.clientMac || voucher?.assigned_mac || '');
+    const cached = mac ? this.recentRedirectCtx.get(mac) : null;
+    const freshCached = cached && (Date.now() - cached.seenAt < 2 * 3600 * 1000) ? cached : null;
+    const defaults = this.getVerifiedSiteDefaults();
+
+    const hasVal = (v) => v !== undefined && v !== null && v !== '';
+    const pick = (...vals) => vals.find(hasVal);
+
+    const apMac = normalizeMac(pick(incoming.apMac, voucher?.ap_mac, freshCached?.apMac, defaults.apMac) || '');
+    const gatewayMac = normalizeMac(pick(incoming.gatewayMac, voucher?.gateway_mac, freshCached?.gatewayMac, defaults.gatewayMac) || '');
+    const ssidName = pick(incoming.ssidName, voucher?.ssid_name, freshCached?.ssidName, defaults.ssidName) || '';
+    const site = pick(incoming.site, voucher?.site, freshCached?.site, defaults.site) || '';
+    const vid = pick(incoming.vid, voucher?.vid, freshCached?.vid, defaults.vid);
+
+    const explicitRadio = pick(incoming.radioId, voucher?.radio_id, freshCached?.radioId);
+    const radioId = hasVal(explicitRadio) ? Number(explicitRadio) : (apMac ? Number(defaults.radioId ?? 0) : undefined);
+    // Allow automatic band fallback (2.4 GHz <-> 5 GHz) whenever the live request didn't supply radioId
+    const radioIdInferred = !hasVal(incoming.radioId) && Boolean(apMac);
+
+    return {
+      clientMac: mac,
+      clientIp: incoming.clientIp || null,
+      apMac: apMac || undefined,
+      gatewayMac: gatewayMac || undefined,
+      ssidName: ssidName || undefined,
+      radioId,
+      radioIdInferred,
+      vid: hasVal(vid) ? Number(vid) : undefined,
+      site: site || undefined
+    };
   }
 
   async withLock(key, fn) {
@@ -328,8 +434,10 @@ export class PauseEngine {
       // If this MAC already owns this voucher and it's active -> re-authorize remaining time
       if (voucher.status === 'active' && voucher.assigned_mac === mac) {
         const remainingSeconds = Math.max(1, Math.ceil(((voucher.expires_at || 0) - now) / 1000));
-        this.saveClientContext(voucher.code, ctx);
-        const omadaRes = await this.omada.authorizeClient({ ...ctx, clientMac: mac }, remainingSeconds);
+        const authCtx = this.enrichOmadaContext({ ...ctx, clientMac: mac }, voucher);
+        const omadaRes = await this.omada.authorizeClient(authCtx, remainingSeconds);
+        if (omadaRes?.radioId !== undefined) authCtx.radioId = omadaRes.radioId;
+        this.saveClientContext(voucher.code, authCtx);
         return {
           action: 'reauthorized',
           message: 'Welcome back! Your active session has been reconnected.',
@@ -351,9 +459,11 @@ export class PauseEngine {
       return this.withLock(`code:${voucher.code}`, async () => {
         const remainingSeconds = voucher.duration_seconds;
         const expiresAt = now + remainingSeconds * 1000;
+        const authCtx = this.enrichOmadaContext({ ...ctx, clientMac: mac }, voucher);
 
         // Authorize on Omada first so we don't burn a voucher if Omada fails
-        const omadaRes = await this.omada.authorizeClient({ ...ctx, clientMac: mac }, remainingSeconds);
+        const omadaRes = await this.omada.authorizeClient(authCtx, remainingSeconds);
+        if (omadaRes?.radioId !== undefined) authCtx.radioId = omadaRes.radioId;
 
         const upd = this.db.prepare(`
           UPDATE vouchers
@@ -373,13 +483,13 @@ export class PauseEngine {
           WHERE code = ? AND status = 'unused' AND (assigned_mac IS NULL OR assigned_mac = ?)
         `).run(
           mac,
-          ctx.clientIp || null,
-          ctx.apMac || null,
-          ctx.gatewayMac || null,
-          ctx.ssidName || null,
-          ctx.radioId !== undefined && ctx.radioId !== '' ? Number(ctx.radioId) : null,
-          ctx.vid !== undefined && ctx.vid !== '' ? Number(ctx.vid) : null,
-          ctx.site || null,
+          authCtx.clientIp || null,
+          authCtx.apMac || null,
+          authCtx.gatewayMac || null,
+          authCtx.ssidName || null,
+          authCtx.radioId !== undefined && authCtx.radioId !== '' ? Number(authCtx.radioId) : null,
+          authCtx.vid !== undefined && authCtx.vid !== '' ? Number(authCtx.vid) : null,
+          authCtx.site || null,
           now,
           expiresAt,
           remainingSeconds,
@@ -528,17 +638,32 @@ export class PauseEngine {
 
     const omadaCtx = this.mergeStoredContext(voucher, { ...ctx, clientMac: mac });
     const omadaRes = await this.omada.authorizeClient(omadaCtx, remainingSeconds);
+    if (omadaRes?.radioId !== undefined) omadaCtx.radioId = omadaRes.radioId;
 
     const upd = this.db.prepare(`
       UPDATE vouchers
       SET status = 'active',
           last_ip = COALESCE(?, last_ip),
+          ap_mac = COALESCE(?, ap_mac),
+          ssid_name = COALESCE(?, ssid_name),
+          radio_id = COALESCE(?, radio_id),
+          site = COALESCE(?, site),
           expires_at = ?,
           paused_at = NULL,
           remaining_seconds = ?,
           total_paused_seconds = total_paused_seconds + ?
       WHERE code = ? AND status = 'paused'
-    `).run(ctx.clientIp || null, newExpiresAt, remainingSeconds, addedSeconds, voucher.code);
+    `).run(
+      ctx.clientIp || null,
+      omadaCtx.apMac || null,
+      omadaCtx.ssidName || null,
+      omadaCtx.radioId !== undefined && omadaCtx.radioId !== '' ? Number(omadaCtx.radioId) : null,
+      omadaCtx.site || null,
+      newExpiresAt,
+      remainingSeconds,
+      addedSeconds,
+      voucher.code
+    );
 
     if (upd.changes !== 1) {
       throw Object.assign(new Error('Session state changed while resuming. Please refresh.'), { statusCode: 409 });
@@ -945,14 +1070,6 @@ export class PauseEngine {
   }
 
   mergeStoredContext(voucher, incoming) {
-    return {
-      clientMac: incoming.clientMac || voucher.assigned_mac,
-      apMac: incoming.apMac || voucher.ap_mac,
-      gatewayMac: incoming.gatewayMac || voucher.gateway_mac,
-      ssidName: incoming.ssidName || voucher.ssid_name,
-      radioId: incoming.radioId !== undefined && incoming.radioId !== '' ? incoming.radioId : voucher.radio_id,
-      vid: incoming.vid !== undefined && incoming.vid !== '' ? incoming.vid : voucher.vid,
-      site: incoming.site || voucher.site
-    };
+    return this.enrichOmadaContext(incoming, voucher);
   }
 }

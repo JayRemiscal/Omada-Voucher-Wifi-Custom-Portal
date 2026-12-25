@@ -153,7 +153,7 @@ export function createPortalServer(overrides = {}) {
   const cfg = { ...config, ...overrides };
   const omada = new OmadaClient(cfg);
   const db = initDatabase(cfg.dbPath, cfg.defaultTheme, { seedDemo: omada.isDemo() });
-  const engine = new PauseEngine(db, omada);
+  const engine = new PauseEngine(db, omada, cfg);
   const backups = new BackupManager(db, cfg.dbPath, 7);
 
   // Create today's automatic daily backup on startup (non-fatal)
@@ -259,6 +259,34 @@ export function createPortalServer(overrides = {}) {
         return;
       }
       if (method === 'GET' && (pathname === '/' || pathname === '/portal' || pathname === '/status')) {
+        // Capture Omada captive-portal redirect parameters (apMac, ssidName, radioId, site)
+        // immediately on initial landing so later direct Chrome visits know this phone's context.
+        const qMac = url.searchParams.get('clientMac') || url.searchParams.get('cid') || '';
+        const qAp = url.searchParams.get('apMac') || url.searchParams.get('ap') || '';
+        const qGw = url.searchParams.get('gatewayMac') || '';
+        const qSsid = url.searchParams.get('ssidName') || url.searchParams.get('ssid') || '';
+        const qRadio = url.searchParams.get('radioId') ?? url.searchParams.get('rid') ?? '';
+        const qVid = url.searchParams.get('vid') ?? '';
+        const qSite = url.searchParams.get('site') || '';
+        if (qMac && (qAp || qGw || qSite)) {
+          let targetMac = normalizeMac(qMac);
+          if (!omada.isDemo()) {
+            const arpMac = await engine.lookupMacFromArp(getClientIp());
+            if (arpMac && arpMac !== targetMac) {
+              targetMac = '';
+            }
+          }
+          if (targetMac) {
+            engine.rememberRedirectContext(targetMac, {
+              apMac: qAp,
+              gatewayMac: qGw,
+              ssidName: qSsid,
+              radioId: qRadio,
+              vid: qVid,
+              site: qSite
+            });
+          }
+        }
         sendFile(res, path.join(publicDir, 'portal.html'), 'no-cache');
         return;
       }
