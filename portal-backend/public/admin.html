@@ -182,14 +182,35 @@
                         </div>
                         <div class="row-2">
                             <label class="field">
+                                <span>Code Format</span>
+                                <select id="gen-format">
+                                    <option value="alphanumeric">Letters &amp; Numbers (X7F9K2M4)</option>
+                                    <option value="numbers">Numbers Only (48291735)</option>
+                                    <option value="words">Easy Word + Numbers (MANGO482)</option>
+                                    <option value="word-only">Two Easy Words (BLUESTAR)</option>
+                                    <option value="letters">Letters Only (KRMXTWNP)</option>
+                                </select>
+                            </label>
+                            <label class="field">
+                                <span>Random Length</span>
+                                <select id="gen-length">
+                                    <option value="6">6 characters</option>
+                                    <option value="8" selected>8 characters</option>
+                                    <option value="10">10 characters</option>
+                                </select>
+                            </label>
+                        </div>
+                        <div class="row-2">
+                            <label class="field">
                                 <span>Label / Note</span>
                                 <input type="text" id="gen-note" value="5 hours (₱5)">
                             </label>
                             <label class="field">
                                 <span>Prefix (optional)</span>
-                                <input type="text" id="gen-prefix" maxlength="4" placeholder="e.g. K5">
+                                <input type="text" id="gen-prefix" maxlength="8" placeholder="e.g. K5 or WIFI">
                             </label>
                         </div>
+                        <p class="format-preview" id="gen-preview">Sample code: <code>X7F9K2M4</code></p>
                         <label class="toggle-row">
                             <input type="checkbox" id="gen-is-gift">
                             <span>Add to Floating Gift Pool (1 per MAC)</span>

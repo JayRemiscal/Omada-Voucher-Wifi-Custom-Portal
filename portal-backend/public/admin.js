@@ -237,7 +237,7 @@
   .t-top{display:flex;justify-content:space-between;align-items:center;margin-bottom:7px}
   .t-brand{font-size:11px;font-weight:800;color:#0f4c54;text-transform:uppercase;letter-spacing:.4px}
   .t-price{font-size:12px;font-weight:800;padding:2px 7px;border-radius:999px;background:#e6f7f5;color:#0f4c54}
-  .t-code{font-family:ui-monospace,Consolas,monospace;font-size:21px;font-weight:800;letter-spacing:2px;text-align:center;padding:7px 4px;border-radius:7px;background:#f8fafc;border:1px solid #e2e8f0;color:#0f172a}
+  .t-code{font-family:ui-monospace,Consolas,monospace;font-size:19px;font-weight:800;letter-spacing:1.4px;text-align:center;padding:7px 4px;border-radius:7px;background:#f8fafc;border:1px solid #e2e8f0;color:#0f172a;overflow-wrap:anywhere}
   .t-meta{text-align:center;font-size:12px;color:#334155;margin-top:6px}
   .t-foot{text-align:center;font-size:9.5px;color:#64748b;margin-top:4px;word-break:break-all}
   @media print{.bar{display:none} body{margin:8mm}}
@@ -407,6 +407,56 @@
     });
   });
 
+  // Voucher format selector & live sample preview
+  const genFormatEl = document.getElementById('gen-format');
+  const genLengthEl = document.getElementById('gen-length');
+  const genPrefixEl = document.getElementById('gen-prefix');
+  const genPreviewEl = document.getElementById('gen-preview');
+
+  try {
+    const savedFormat = localStorage.getItem('kendra_gen_format');
+    const savedLength = localStorage.getItem('kendra_gen_length');
+    if (savedFormat && genFormatEl.querySelector(`option[value="${savedFormat}"]`)) {
+      genFormatEl.value = savedFormat;
+    }
+    if (savedLength && genLengthEl.querySelector(`option[value="${savedLength}"]`)) {
+      genLengthEl.value = savedLength;
+    }
+  } catch {}
+
+  function updateGenPreview() {
+    const fmt = genFormatEl.value;
+    const len = Number(genLengthEl.value) || 8;
+    const prefix = (genPrefixEl.value || '').replace(/[^A-Za-z0-9]/g, '').toUpperCase().slice(0, 8);
+    const isWordMode = fmt === 'words' || fmt === 'word-only';
+    genLengthEl.disabled = isWordMode;
+
+    let sample = '';
+    if (fmt === 'numbers') {
+      sample = prefix + '4829173592'.slice(0, len);
+    } else if (fmt === 'letters') {
+      sample = prefix + 'KRMXTWNPQJ'.slice(0, len);
+    } else if (fmt === 'words') {
+      sample = prefix + 'MANGO482';
+    } else if (fmt === 'word-only') {
+      sample = prefix + 'BLUESTAR';
+    } else {
+      sample = prefix + 'X7F9K2M4P8'.slice(0, len);
+    }
+    genPreviewEl.innerHTML = `Sample code: <code>${escapeHtml(sample)}</code>`;
+  }
+
+  genFormatEl.addEventListener('change', () => {
+    try { localStorage.setItem('kendra_gen_format', genFormatEl.value); } catch {}
+    updateGenPreview();
+  });
+  genLengthEl.addEventListener('change', () => {
+    try { localStorage.setItem('kendra_gen_length', genLengthEl.value); } catch {}
+    updateGenPreview();
+  });
+  genPrefixEl.addEventListener('input', updateGenPreview);
+  updateGenPreview();
+
   // Generate vouchers
   document.getElementById('gen-form').addEventListener('submit', async (e) => {
     e.preventDefault();
@@ -416,7 +466,9 @@
         durationMinutes: Number(document.getElementById('gen-mins').value),
         pricePhp: Number(document.getElementById('gen-price').value),
         note: document.getElementById('gen-note').value,
-        prefix: document.getElementById('gen-prefix').value,
+        prefix: genPrefixEl.value,
+        codeFormat: genFormatEl.value,
+        codeLength: Number(genLengthEl.value),
         isGift: document.getElementById('gen-is-gift').checked
       });
       lastGeneratedVouchers = res.vouchers || [];

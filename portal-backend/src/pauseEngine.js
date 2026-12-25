@@ -2,6 +2,55 @@ import { execFile } from 'node:child_process';
 import crypto from 'node:crypto';
 import { getSettings } from './db.js';
 
+const VOUCHER_WORDS = [
+  'SUN', 'SKY', 'SEA', 'BAY', 'JOY', 'FUN', 'WIN', 'PRO', 'ACE', 'MAX',
+  'GEM', 'RAY', 'ZEN', 'FOX', 'OWL', 'BEE', 'CAT', 'DOG', 'KOI', 'DEW',
+  'BLUE', 'GOLD', 'PINK', 'MINT', 'LIME', 'RUBY', 'JADE', 'AQUA', 'CYAN', 'ROSE',
+  'STAR', 'MOON', 'WAVE', 'WIND', 'RAIN', 'SNOW', 'LEAF', 'TREE', 'PALM', 'SAND',
+  'COOL', 'FAST', 'GOOD', 'BEST', 'NICE', 'KIND', 'WARM', 'PURE', 'TRUE', 'FREE',
+  'HERO', 'KING', 'DUKE', 'CHEF', 'BOSS', 'TEAM', 'CLUB', 'HOME', 'CAFE', 'SHOP',
+  'CAKE', 'MILK', 'SODA', 'PEAR', 'PLUM', 'KIWI', 'CORN', 'RICE', 'TACO', 'SOUP',
+  'BIRD', 'FISH', 'BEAR', 'DEER', 'DUCK', 'FROG', 'LION', 'SEAL', 'SWAN', 'WOLF',
+  'BELL', 'GIFT', 'GLOW', 'HALO', 'KITE', 'LAMP', 'NOTE', 'RING', 'SAIL', 'WISH',
+  'MANGO', 'SUNNY', 'HAPPY', 'LUCKY', 'SWEET', 'FRESH', 'SMILE', 'PEACE', 'LIGHT', 'SPARK',
+  'CLOUD', 'OCEAN', 'BEACH', 'CORAL', 'PEARL', 'RIVER', 'BLOOM', 'FLAME', 'FROST', 'STORM',
+  'APPLE', 'BERRY', 'CHOCO', 'CREAM', 'GRAPE', 'HONEY', 'LEMON', 'MELON', 'MOCHA', 'PEACH',
+  'PANDA', 'TIGER', 'EAGLE', 'KOALA', 'OTTER', 'ROBIN', 'SHARK', 'WHALE', 'ZEBRA', 'LOTUS'
+];
+
+const VOUCHER_ALPHABETS = {
+  alphanumeric: 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789',
+  letters: 'ABCDEFGHJKLMNPQRSTUVWXYZ',
+  numbers: '0123456789'
+};
+
+const VALID_CODE_FORMATS = new Set(['alphanumeric', 'numbers', 'letters', 'words', 'word-only']);
+
+function buildRandomCode(format, length, prefix) {
+  if (format === 'words') {
+    const word = VOUCHER_WORDS[crypto.randomInt(0, VOUCHER_WORDS.length)];
+    const digits = String(crypto.randomInt(100, 1000));
+    return prefix + word + digits;
+  }
+  if (format === 'word-only') {
+    const i1 = crypto.randomInt(0, VOUCHER_WORDS.length);
+    let i2 = crypto.randomInt(0, VOUCHER_WORDS.length - 1);
+    if (i2 >= i1) i2 += 1;
+    return prefix + VOUCHER_WORDS[i1] + VOUCHER_WORDS[i2];
+  }
+  const alphabet = VOUCHER_ALPHABETS[format] || VOUCHER_ALPHABETS.alphanumeric;
+  let rand = '';
+  for (let i = 0; i < length; i++) {
+    // Avoid leading zero on unprefixed numeric codes so spreadsheets/printouts stay exact
+    if (format === 'numbers' && i === 0 && !prefix) {
+      rand += String(crypto.randomInt(1, 10));
+    } else {
+      rand += alphabet[crypto.randomInt(0, alphabet.length)];
+    }
+  }
+  return prefix + rand;
+}
+
 /**
  * Normalize MAC address into Omada's canonical uppercase hyphen format: AA-BB-CC-DD-EE-FF
  */
@@ -697,12 +746,28 @@ export class PauseEngine {
   /**
    * Generate a batch of unique voucher codes for Bahay Ni Kendra.
    */
-  generateVouchers({ count = 10, durationMinutes = 300, pricePhp = 5, note = '', isGift = false, validUntil = null, prefix = '' }) {
+  generateVouchers({
+    count = 10,
+    durationMinutes = 300,
+    pricePhp = 5,
+    note = '',
+    isGift = false,
+    validUntil = null,
+    prefix = '',
+    codeFormat = 'alphanumeric',
+    codeLength
+  }) {
     const qty = Math.min(Math.max(1, Number(count) || 1), 100);
     const durationSeconds = Math.max(60, Math.round((Number(durationMinutes) || 60) * 60));
     const price = Math.max(0, Number(pricePhp) || 0);
-    const cleanPrefix = String(prefix || '').replace(/[^A-Za-z0-9]/g, '').toUpperCase().slice(0, 4);
-    const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+    const cleanPrefix = String(prefix || '').replace(/[^A-Za-z0-9]/g, '').toUpperCase().slice(0, 8);
+    const format = VALID_CODE_FORMATS.has(String(codeFormat || '').toLowerCase())
+      ? String(codeFormat).toLowerCase()
+      : 'alphanumeric';
+    const rawLen = codeLength !== undefined && codeLength !== null && codeLength !== ''
+      ? Number(codeLength)
+      : (cleanPrefix ? 6 : 8);
+    const length = Math.min(Math.max(4, Number.isFinite(rawLen) ? Math.floor(rawLen) : 8), 12);
 
     const insert = this.db.prepare(`
       INSERT INTO vouchers (code, duration_seconds, price_php, note, is_gift, status, remaining_seconds, valid_until, created_at)
@@ -711,16 +776,17 @@ export class PauseEngine {
 
     const created = [];
     const now = Date.now();
+    const maxAttempts = Math.max(500, qty * 50);
+    let attempts = 0;
+
     this.db.exec('BEGIN IMMEDIATE');
     try {
       while (created.length < qty) {
-        const bytes = crypto.randomBytes(8);
-        let rand = '';
-        for (let i = 0; i < (cleanPrefix ? 6 : 8); i++) {
-          rand += alphabet[bytes[i] % alphabet.length];
+        if (++attempts > maxAttempts) {
+          throw Object.assign(new Error('Could not generate enough unique codes. Try a longer code length or different format.'), { statusCode: 409 });
         }
-        const code = cleanPrefix + rand;
-        const exists = this.db.prepare('SELECT 1 FROM vouchers WHERE code = ?').get(code);
+        const code = buildRandomCode(format, length, cleanPrefix);
+        const exists = this.db.prepare('SELECT 1 FROM vouchers WHERE UPPER(code) = UPPER(?)').get(code);
         if (exists) continue;
         insert.run(code, durationSeconds, price, note || `${Math.round(durationSeconds / 60)} mins`, isGift ? 1 : 0, durationSeconds, validUntil || null, now);
         created.push({ code, durationSeconds, pricePhp: price, isGift: Boolean(isGift) });

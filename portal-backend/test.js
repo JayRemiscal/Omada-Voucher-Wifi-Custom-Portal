@@ -238,6 +238,41 @@ try {
   assert.ok(qrSvg.startsWith('<svg ') && qrSvg.includes('viewBox="0 0 33 33"'));
   console.log('PASS 14: Offline ISO-18004 QR Code SVG generator verified');
 
+  // 15. Voucher code format options (numbers, letters, words, word-only, alphanumeric + prefix/length)
+  const genNumbers = await req('/api/admin/vouchers/generate', 'POST', {
+    count: 5, durationMinutes: 300, pricePhp: 5, codeFormat: 'numbers', codeLength: 6
+  }, adminCookie);
+  assert.equal(genNumbers.status, 200);
+  assert.equal(genNumbers.json.vouchers.length, 5);
+  for (const v of genNumbers.json.vouchers) {
+    assert.match(v.code, /^[1-9]\d{5}$/, `Expected 6-digit number code, got ${v.code}`);
+  }
+
+  const genLetters = await req('/api/admin/vouchers/generate', 'POST', {
+    count: 5, durationMinutes: 300, pricePhp: 5, codeFormat: 'letters', codeLength: 8
+  }, adminCookie);
+  assert.equal(genLetters.status, 200);
+  for (const v of genLetters.json.vouchers) {
+    assert.match(v.code, /^[A-Z]{8}$/, `Expected 8-letter code, got ${v.code}`);
+  }
+
+  const genWords = await req('/api/admin/vouchers/generate', 'POST', {
+    count: 5, durationMinutes: 300, pricePhp: 5, codeFormat: 'words', prefix: 'K5'
+  }, adminCookie);
+  assert.equal(genWords.status, 200);
+  for (const v of genWords.json.vouchers) {
+    assert.match(v.code, /^K5[A-Z]{3,5}\d{3}$/, `Expected prefix+WORD+3digits code, got ${v.code}`);
+  }
+
+  const genTwoWords = await req('/api/admin/vouchers/generate', 'POST', {
+    count: 5, durationMinutes: 300, pricePhp: 5, codeFormat: 'word-only'
+  }, adminCookie);
+  assert.equal(genTwoWords.status, 200);
+  for (const v of genTwoWords.json.vouchers) {
+    assert.match(v.code, /^[A-Z]{6,10}$/, `Expected two-word code, got ${v.code}`);
+  }
+  console.log('PASS 15: Voucher code formats (numbers, letters, words, word-only) verified');
+
   // 9. Admin brute-force lockout after 5 wrong passwords (run last since it locks this IP)
   for (let i = 0; i < 5; i++) {
     const bad = await req('/api/admin/login', 'POST', { password: `wrong-${i}` });
@@ -247,7 +282,7 @@ try {
   assert.equal(locked.status, 429, 'Admin login should lock out after 5 failed attempts');
   console.log('PASS 9: Admin brute-force login lockout verified');
 
-  console.log('\nALL 14 SECURITY, PAUSE/RESUME & UPGRADE TESTS PASSED SUCCESSFULLY!');
+  console.log('\nALL 15 SECURITY, PAUSE/RESUME & UPGRADE TESTS PASSED SUCCESSFULLY!');
 } finally {
   await new Promise((resolve) => server.close(resolve));
   fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
