@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { URL } from 'node:url';
+import zlib from 'node:zlib';
 import { BackupManager } from './src/backup.js';
 import { config, normalizeAdminPath, normalizeCounterPath, PORTAL_ASSETS_ROOT, ROOT_DIR } from './src/config.js';
 import { getSettings, initDatabase, sanitizePlans, updateSetting } from './src/db.js';
@@ -78,21 +79,71 @@ function sendJson(res, statusCode, payload, extraHeaders = {}) {
   res.end(body);
 }
 
-function sendFile(res, filePath, cacheControl = 'no-cache') {
-  if (!fs.existsSync(filePath) || !fs.statSync(filePath).isFile()) {
+const COMPRESSIBLE_EXTS = new Set(['.html', '.css', '.js', '.json']);
+const STATIC_CACHE = new Map();
+
+function getCachedFile(filePath) {
+  let stat;
+  try {
+    stat = fs.statSync(filePath);
+    if (!stat.isFile()) return null;
+  } catch {
+    return null;
+  }
+  const mtimeMs = Math.floor(stat.mtimeMs);
+  const cached = STATIC_CACHE.get(filePath);
+  if (cached && cached.mtimeMs === mtimeMs && cached.size === stat.size) {
+    return cached;
+  }
+  const raw = fs.readFileSync(filePath);
+  const ext = path.extname(filePath).toLowerCase();
+  const gzipped = COMPRESSIBLE_EXTS.has(ext) && raw.length > 512 ? zlib.gzipSync(raw, { level: 6 }) : null;
+  const etag = `W/"${stat.size.toString(16)}-${mtimeMs.toString(16)}"`;
+  const entry = {
+    mtimeMs,
+    size: stat.size,
+    contentType: MIME_TYPES[ext] || 'application/octet-stream',
+    raw,
+    gzipped,
+    etag
+  };
+  STATIC_CACHE.set(filePath, entry);
+  return entry;
+}
+
+function sendFile(req, res, filePath, cacheControl = 'no-cache') {
+  const entry = getCachedFile(filePath);
+  if (!entry) {
     res.writeHead(404, { ...SECURITY_HEADERS, 'Content-Type': 'text/plain; charset=utf-8' });
     res.end('Not Found');
     return;
   }
-  const ext = path.extname(filePath).toLowerCase();
-  const data = fs.readFileSync(filePath);
-  res.writeHead(200, {
+
+  const inm = req.headers['if-none-match'];
+  if (inm && inm === entry.etag) {
+    res.writeHead(304, {
+      ...SECURITY_HEADERS,
+      ETag: entry.etag,
+      'Cache-Control': cacheControl
+    });
+    res.end();
+    return;
+  }
+
+  const acceptEnc = String(req.headers['accept-encoding'] || '');
+  const useGzip = Boolean(entry.gzipped && /\bgzip\b/i.test(acceptEnc));
+  const payload = useGzip ? entry.gzipped : entry.raw;
+  const headers = {
     ...SECURITY_HEADERS,
-    'Content-Type': MIME_TYPES[ext] || 'application/octet-stream',
+    'Content-Type': entry.contentType,
     'Cache-Control': cacheControl,
-    'Content-Length': data.length
-  });
-  res.end(data);
+    ETag: entry.etag,
+    Vary: 'Accept-Encoding',
+    'Content-Length': payload.length
+  };
+  if (useGzip) headers['Content-Encoding'] = 'gzip';
+  res.writeHead(200, headers);
+  res.end(payload);
 }
 
 class RateLimiter {
@@ -273,18 +324,17 @@ export function createPortalServer(overrides = {}) {
 
       // Static theme images shared from existing optimized folders
       if (method === 'GET' && ALLOWED_THEME_ASSETS.has(pathname)) {
-        sendFile(res, ALLOWED_THEME_ASSETS.get(pathname), 'public, max-age=86400');
+        sendFile(req, res, ALLOWED_THEME_ASSETS.get(pathname), 'public, max-age=86400');
         return;
       }
 
       // Public frontend files
       if (method === 'GET' && pathname === '/manifest.json') {
-        sendFile(res, path.join(publicDir, 'manifest.json'), 'public, max-age=3600');
+        sendFile(req, res, path.join(publicDir, 'manifest.json'), 'public, max-age=3600');
         return;
       }
       if (method === 'GET' && (pathname === '/' || pathname === '/portal' || pathname === '/status')) {
-        // Capture Omada captive-portal redirect parameters (apMac, ssidName, radioId, site)
-        // immediately on initial landing so later direct Chrome visits know this phone's context.
+        // Capture Omada captive-portal redirect parameters asynchronously (never block HTML paint!)
         const qMac = url.searchParams.get('clientMac') || url.searchParams.get('cid') || '';
         const qAp = url.searchParams.get('apMac') || url.searchParams.get('ap') || '';
         const qGw = url.searchParams.get('gatewayMac') || '';
@@ -293,25 +343,28 @@ export function createPortalServer(overrides = {}) {
         const qVid = url.searchParams.get('vid') ?? '';
         const qSite = url.searchParams.get('site') || '';
         if (qMac && (qAp || qGw || qSite)) {
-          let targetMac = normalizeMac(qMac);
-          if (!omada.isDemo()) {
-            const arpMac = await engine.lookupMacFromArp(getClientIp());
-            if (arpMac && arpMac !== targetMac) {
-              targetMac = '';
-            }
-          }
-          if (targetMac) {
-            engine.rememberRedirectContext(targetMac, {
-              apMac: qAp,
-              gatewayMac: qGw,
-              ssidName: qSsid,
-              radioId: qRadio,
-              vid: qVid,
-              site: qSite
-            });
-          }
+          const clientIp = getClientIp();
+          (async () => {
+            try {
+              let targetMac = normalizeMac(qMac);
+              if (!omada.isDemo()) {
+                const arpMac = await engine.lookupMacFromArp(clientIp);
+                if (arpMac && arpMac !== targetMac) targetMac = '';
+              }
+              if (targetMac) {
+                engine.rememberRedirectContext(targetMac, {
+                  apMac: qAp,
+                  gatewayMac: qGw,
+                  ssidName: qSsid,
+                  radioId: qRadio,
+                  vid: qVid,
+                  site: qSite
+                });
+              }
+            } catch {}
+          })();
         }
-        sendFile(res, path.join(publicDir, 'portal.html'), 'no-cache');
+        sendFile(req, res, path.join(publicDir, 'portal.html'), 'no-cache');
         return;
       }
       if (method === 'GET' && (pathname === cfg.adminPath || pathname === `${cfg.adminPath}/`)) {
@@ -320,11 +373,11 @@ export function createPortalServer(overrides = {}) {
           res.end('Admin dashboard is restricted to authorized management IPs.');
           return;
         }
-        sendFile(res, path.join(publicDir, 'admin.html'), 'no-cache');
+        sendFile(req, res, path.join(publicDir, 'admin.html'), 'no-cache');
         return;
       }
       if (method === 'GET' && (pathname === cfg.counterPath || pathname === `${cfg.counterPath}/`)) {
-        sendFile(res, path.join(publicDir, 'counter.html'), 'no-cache');
+        sendFile(req, res, path.join(publicDir, 'counter.html'), 'no-cache');
         return;
       }
       if (method === 'GET' && pathname.startsWith('/public/')) {
@@ -340,7 +393,7 @@ export function createPortalServer(overrides = {}) {
           res.end('Not Found');
           return;
         }
-        sendFile(res, resolved, 'no-cache');
+        sendFile(req, res, resolved, 'no-cache');
         return;
       }
 

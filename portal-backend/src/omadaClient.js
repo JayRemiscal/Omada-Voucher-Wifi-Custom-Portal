@@ -23,6 +23,7 @@ export class OmadaClient {
     this.sessionCookie = null;
     this.loggedInAt = 0;
     this.resolvedSiteKey = null;
+    this.clientListUnsupported = false;
     this.clientIpCache = { map: new Map(), fetchedAt: 0, pending: null };
 
     this.httpsAgent = new https.Agent({
@@ -297,10 +298,11 @@ export class OmadaClient {
 
   /**
    * Look up an active Wi-Fi client's MAC address by LAN IP via Omada Controller API
-   * (cached for 4 seconds with in-flight deduplication to avoid hammering the controller).
+   * (cached for 4 seconds with in-flight deduplication; automatically skipped if the
+   * least-privilege Hotspot Operator role cannot read client lists).
    */
   async findMacByIp(rawIp) {
-    if (this.isDemo()) return '';
+    if (this.isDemo() || this.clientListUnsupported) return '';
     const ip = String(rawIp || '').replace(/^::ffff:/, '').trim();
     if (!ip || ip === '127.0.0.1' || ip === '::1') return '';
 
@@ -312,13 +314,21 @@ export class OmadaClient {
     if (!this.clientIpCache.pending) {
       this.clientIpCache.pending = (async () => {
         const nextMap = new Map();
+        let blockedCount = 0;
+        const endpoints = [];
         try {
           const siteKey = encodeURIComponent(await this.resolveSiteKey());
-          for (const ep of [
+          endpoints.push(
             `/api/v2/hotspot/sites/${siteKey}/clients?currentPage=1&currentPageSize=200`,
             `/api/v2/sites/${siteKey}/clients?currentPage=1&currentPageSize=200&filters.active=true`
-          ]) {
+          );
+          for (const ep of endpoints) {
             const res = await this.authenticatedGet(ep);
+            const code = res.json?.errorCode;
+            if (code === -1505 || code === -30102 || code === -1600 || res.status === 403) {
+              blockedCount += 1;
+              continue;
+            }
             const rows = res.json?.result?.data;
             if (Array.isArray(rows)) {
               for (const c of rows) {
@@ -328,6 +338,9 @@ export class OmadaClient {
                 }
               }
             }
+          }
+          if (endpoints.length > 0 && blockedCount === endpoints.length) {
+            this.clientListUnsupported = true;
           }
         } catch {
           // Non-fatal fallback
