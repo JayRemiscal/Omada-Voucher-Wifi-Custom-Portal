@@ -32,9 +32,31 @@ const env = (key, fallback = '') => {
   return fallback;
 };
 
+export function normalizeAdminPath(raw) {
+  let clean = String(raw || '').trim().replace(/\\+/g, '/').replace(/\/+/g, '/');
+  if (!clean) return '/admin';
+  if (!clean.startsWith('/')) clean = '/' + clean;
+  clean = clean.replace(/\/+$/, '');
+  if (
+    !clean ||
+    clean === '/' ||
+    clean === '/portal' ||
+    clean === '/status' ||
+    clean === '/manifest.json' ||
+    clean.startsWith('/api') ||
+    clean.startsWith('/public') ||
+    clean.startsWith('/assets') ||
+    !/^\/[A-Za-z0-9/_-]+$/.test(clean)
+  ) {
+    return '/admin';
+  }
+  return clean;
+}
+
 export const config = {
   port: Number(env('PORT', '3000')),
   host: env('HOST', '0.0.0.0'),
+  adminPath: normalizeAdminPath(env('ADMIN_PATH', '/admin')),
   adminPassword: env('ADMIN_PASSWORD', 'kendra2026'),
   defaultTheme: env('DEFAULT_THEME', 'christmas-newyear'),
   dbPath: env('DB_PATH', path.join(ROOT_DIR, 'data', 'portal.db')),

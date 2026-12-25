@@ -4,7 +4,7 @@ import http from 'node:http';
 import path from 'node:path';
 import { URL } from 'node:url';
 import { BackupManager } from './src/backup.js';
-import { config, PORTAL_ASSETS_ROOT, ROOT_DIR } from './src/config.js';
+import { config, normalizeAdminPath, PORTAL_ASSETS_ROOT, ROOT_DIR } from './src/config.js';
 import { getSettings, initDatabase, updateSetting } from './src/db.js';
 import { getPrimaryLanIpv4, startMdnsResponder } from './src/mdnsResponder.js';
 import { OmadaClient } from './src/omadaClient.js';
@@ -151,6 +151,7 @@ function safeCompare(a, b) {
 
 export function createPortalServer(overrides = {}) {
   const cfg = { ...config, ...overrides };
+  cfg.adminPath = normalizeAdminPath(cfg.adminPath);
   const omada = new OmadaClient(cfg);
   const db = initDatabase(cfg.dbPath, cfg.defaultTheme, { seedDemo: omada.isDemo() });
   const engine = new PauseEngine(db, omada, cfg);
@@ -290,7 +291,7 @@ export function createPortalServer(overrides = {}) {
         sendFile(res, path.join(publicDir, 'portal.html'), 'no-cache');
         return;
       }
-      if (method === 'GET' && (pathname === '/admin' || pathname === '/admin/')) {
+      if (method === 'GET' && (pathname === cfg.adminPath || pathname === `${cfg.adminPath}/`)) {
         if (!isAdminIpAllowed(getClientIp())) {
           res.writeHead(403, { ...SECURITY_HEADERS, 'Content-Type': 'text/plain; charset=utf-8' });
           res.end('Admin dashboard is restricted to authorized management IPs.');
@@ -304,6 +305,12 @@ export function createPortalServer(overrides = {}) {
         const resolved = path.resolve(publicDir, rel);
         if (!resolved.startsWith(publicDir + path.sep)) {
           sendJson(res, 403, { ok: false, error: 'Forbidden' });
+          return;
+        }
+        const baseName = path.basename(resolved).toLowerCase();
+        if (baseName === 'admin.html' || baseName === 'portal.html') {
+          res.writeHead(404, { ...SECURITY_HEADERS, 'Content-Type': 'text/plain; charset=utf-8' });
+          res.end('Not Found');
           return;
         }
         sendFile(res, resolved, 'no-cache');
@@ -841,7 +848,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(ROOT_DIR, 
     const portSuffix = cfg.port === 80 ? '' : `:${cfg.port}`;
     console.log(`Kendra Voucher WiFi Backend running (${cfg.omadaMode.toUpperCase()} mode) on port ${cfg.port}`);
     console.log(`  Portal : http://${displayHost}${portSuffix}/`);
-    console.log(`  Admin  : http://${displayHost}${portSuffix}/admin`);
+    console.log(`  Admin  : http://${displayHost}${portSuffix}${cfg.adminPath}`);
     const mdnsSock = startMdnsResponder('kendra.local');
     server.headersTimeout = 15000;
   server.requestTimeout = 30000;

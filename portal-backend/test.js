@@ -324,11 +324,12 @@ try {
   assert.equal(lockedRedeem.status, 429, 'Redeem should lock out after 5 wrong voucher guesses');
   console.log('PASS 18: Escalating failed-voucher guess lockout verified');
 
-  // 19. Live mode fresh DB seeds zero public demo/gift codes + ADMIN_ALLOW_IPS blocks unauthorized IPs
+  // 19. Live mode fresh DB seeds zero public demo/gift codes + ADMIN_ALLOW_IPS + custom ADMIN_PATH
   const liveDbPath = path.join(tmpDir, 'live-check.db');
   const liveSrv = createPortalServer({
     dbPath: liveDbPath,
     omadaMode: 'live',
+    adminPath: '/kendra-boss',
     adminPassword: 'live-secret-password',
     adminAllowIps: ['192.168.123.36']
   });
@@ -337,14 +338,35 @@ try {
     const liveCount = liveSrv.db.prepare('SELECT COUNT(*) AS n FROM vouchers').get().n;
     assert.equal(liveCount, 0, 'Fresh LIVE DB must not auto-seed public demo or gift codes');
     const livePort = liveSrv.server.address().port;
-    const blockedAdminHtml = await fetch(`http://127.0.0.1:${livePort}/admin`);
-    assert.equal(blockedAdminHtml.status, 403, 'Admin HTML must reject IPs outside ADMIN_ALLOW_IPS');
+    const oldAdminPath = await fetch(`http://127.0.0.1:${livePort}/admin`);
+    assert.equal(oldAdminPath.status, 404, 'Old /admin path must return 404 when ADMIN_PATH is customized');
+    const directAdminHtml = await fetch(`http://127.0.0.1:${livePort}/public/admin.html`);
+    assert.equal(directAdminHtml.status, 404, 'Direct /public/admin.html must be blocked');
+    const blockedAdminHtml = await fetch(`http://127.0.0.1:${livePort}/kendra-boss`);
+    assert.equal(blockedAdminHtml.status, 403, 'Custom admin path must reject IPs outside ADMIN_ALLOW_IPS');
     const blockedAdminApi = await fetch(`http://127.0.0.1:${livePort}/api/admin/dashboard`);
     assert.equal(blockedAdminApi.status, 403, 'Admin API must reject IPs outside ADMIN_ALLOW_IPS');
   } finally {
     await new Promise((resolve) => liveSrv.server.close(resolve));
   }
-  console.log('PASS 19: Clean LIVE DB seeding and ADMIN_ALLOW_IPS restriction verified');
+
+  // Also confirm custom ADMIN_PATH returns 200 when IP is allowed
+  const customPathSrv = createPortalServer({
+    dbPath: path.join(tmpDir, 'custom-path.db'),
+    omadaMode: 'demo',
+    adminPath: 'kendra-secret-panel',
+    adminPassword: 'test-password'
+  });
+  await new Promise((resolve) => customPathSrv.server.listen(0, '127.0.0.1', resolve));
+  try {
+    const cpPort = customPathSrv.server.address().port;
+    assert.equal((await fetch(`http://127.0.0.1:${cpPort}/kendra-secret-panel`)).status, 200);
+    assert.equal((await fetch(`http://127.0.0.1:${cpPort}/admin`)).status, 404);
+    assert.equal((await fetch(`http://127.0.0.1:${cpPort}/public/admin.html`)).status, 404);
+  } finally {
+    await new Promise((resolve) => customPathSrv.server.close(resolve));
+  }
+  console.log('PASS 19: Clean LIVE DB seeding, custom ADMIN_PATH, and ADMIN_ALLOW_IPS verified');
 
   // 20. Direct Chrome login (no Omada query params) auto-enriches site/AP/SSID/radioId + retries band 0->1
   const directDbPath = path.join(tmpDir, 'direct-chrome.db');
