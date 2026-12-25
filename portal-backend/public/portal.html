@@ -42,6 +42,7 @@
             <h1 id="greeting">Merry Christmas<span class="greeting-sub" id="greeting-sub">&amp; Happy New Year!</span></h1>
             <p class="intro" id="intro-copy">Enter your voucher code to get online.</p>
 
+            <div id="portal-banner" class="portal-banner" hidden role="status"></div>
             <div id="oper-hint" class="notice" style="display:none;" role="alert"></div>
 
             <!-- VIEW 1: VOUCHER LOGIN FORM -->
@@ -74,7 +75,7 @@
 
                 <section class="rates" aria-labelledby="rate-title">
                     <h2 id="rate-title">Voucher rates</h2>
-                    <dl>
+                    <dl id="rates-list">
                         <div><dt>5 hours</dt><dd>&#8369;5</dd></div>
                         <div><dt>10 hours</dt><dd>&#8369;10</dd></div>
                         <div><dt>15 hours</dt><dd>&#8369;15</dd></div>
@@ -96,6 +97,14 @@
 
                     <div class="timer-display" id="timer-remaining">05:00:00</div>
                     <div class="timer-caption" id="timer-caption">Remaining Wi-Fi Time</div>
+
+                    <button type="button" id="low-time-alert" class="low-time-alert" hidden>
+                        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+                            <circle cx="12" cy="12" r="9.5"/>
+                            <path d="M12 7v5l3 2"/>
+                        </svg>
+                        <span>Running low! Tap here to <strong>Add Voucher</strong> without disconnecting.</span>
+                    </button>
 
                     <div class="session-meta">
                         <div>

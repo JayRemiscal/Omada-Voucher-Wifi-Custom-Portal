@@ -4,8 +4,8 @@ import http from 'node:http';
 import path from 'node:path';
 import { URL } from 'node:url';
 import { BackupManager } from './src/backup.js';
-import { config, normalizeAdminPath, PORTAL_ASSETS_ROOT, ROOT_DIR } from './src/config.js';
-import { getSettings, initDatabase, updateSetting } from './src/db.js';
+import { config, normalizeAdminPath, normalizeCounterPath, PORTAL_ASSETS_ROOT, ROOT_DIR } from './src/config.js';
+import { getSettings, initDatabase, sanitizePlans, updateSetting } from './src/db.js';
 import { getPrimaryLanIpv4, startMdnsResponder } from './src/mdnsResponder.js';
 import { OmadaClient } from './src/omadaClient.js';
 import { normalizeMac, PauseEngine } from './src/pauseEngine.js';
@@ -152,6 +152,11 @@ function safeCompare(a, b) {
 export function createPortalServer(overrides = {}) {
   const cfg = { ...config, ...overrides };
   cfg.adminPath = normalizeAdminPath(cfg.adminPath);
+  cfg.counterPath = normalizeCounterPath(cfg.counterPath);
+  if (cfg.counterPath === cfg.adminPath) {
+    cfg.counterPath = cfg.adminPath === '/counter' ? '/cashier' : '/counter';
+  }
+  const effectiveCounterPin = cfg.counterPin || cfg.adminPassword;
   const omada = new OmadaClient(cfg);
   const db = initDatabase(cfg.dbPath, cfg.defaultTheme, { seedDemo: omada.isDemo() });
   const engine = new PauseEngine(db, omada, cfg);
@@ -165,6 +170,7 @@ export function createPortalServer(overrides = {}) {
   }
 
   const sessionSecret = crypto.randomBytes(32);
+  const counterSecret = crypto.randomBytes(32);
   const publicDir = path.join(ROOT_DIR, 'public');
   const rateLimiter = new RateLimiter();
 
@@ -213,6 +219,23 @@ export function createPortalServer(overrides = {}) {
     const expMs = Number(expStr);
     if (!expMs || Date.now() > expMs) return false;
     const expected = crypto.createHmac('sha256', sessionSecret).update(expStr).digest('hex');
+    return safeCompare(sig, expected);
+  };
+
+  const signCounterCookie = (expMs) => {
+    const sig = crypto.createHmac('sha256', counterSecret).update(String(expMs)).digest('hex');
+    return `${expMs}.${sig}`;
+  };
+
+  const isCounterAuthenticated = (req) => {
+    if (isAdminAuthenticated(req)) return true;
+    const cookies = parseCookies(req.headers.cookie);
+    const token = cookies.kendra_counter;
+    if (!token || !token.includes('.')) return false;
+    const [expStr, sig] = token.split('.');
+    const expMs = Number(expStr);
+    if (!expMs || Date.now() > expMs) return false;
+    const expected = crypto.createHmac('sha256', counterSecret).update(expStr).digest('hex');
     return safeCompare(sig, expected);
   };
 
@@ -300,6 +323,10 @@ export function createPortalServer(overrides = {}) {
         sendFile(res, path.join(publicDir, 'admin.html'), 'no-cache');
         return;
       }
+      if (method === 'GET' && (pathname === cfg.counterPath || pathname === `${cfg.counterPath}/`)) {
+        sendFile(res, path.join(publicDir, 'counter.html'), 'no-cache');
+        return;
+      }
       if (method === 'GET' && pathname.startsWith('/public/')) {
         const rel = pathname.slice('/public/'.length);
         const resolved = path.resolve(publicDir, rel);
@@ -308,7 +335,7 @@ export function createPortalServer(overrides = {}) {
           return;
         }
         const baseName = path.basename(resolved).toLowerCase();
-        if (baseName === 'admin.html' || baseName === 'portal.html') {
+        if (baseName === 'admin.html' || baseName === 'portal.html' || baseName === 'counter.html') {
           res.writeHead(404, { ...SECURITY_HEADERS, 'Content-Type': 'text/plain; charset=utf-8' });
           res.end('Not Found');
           return;
@@ -384,6 +411,12 @@ export function createPortalServer(overrides = {}) {
           theme: effectiveTheme,
           activeTheme: settings.activeTheme,
           maxPausesPerVoucher: settings.maxPausesPerVoucher,
+          plans: settings.plans,
+          banner: {
+            enabled: settings.bannerEnabled && Boolean(settings.bannerText.trim()),
+            text: settings.bannerText,
+            tone: settings.bannerTone
+          },
           omadaMode: omada.mode,
           clientMac: clientMac || null,
           session,
@@ -526,6 +559,98 @@ export function createPortalServer(overrides = {}) {
         return;
       }
 
+      // === STANDALONE COUNTER QR DISPENSER API ===
+      if (pathname.startsWith('/api/counter/')) {
+        if (method !== 'GET' && !isSameOriginRequest(req)) {
+          sendJson(res, 403, { ok: false, error: 'Cross-origin request blocked.' });
+          return;
+        }
+
+        if (method === 'POST' && pathname === '/api/counter/login') {
+          const loginKey = `counter_login:${getClientIp()}`;
+          const rl = rateLimiter.check(loginKey, 5, 15 * 60 * 1000, false);
+          if (!rl.allowed) {
+            sendJson(res, 429, { ok: false, error: `Too many wrong PIN attempts. Try again in ${Math.ceil(rl.retrySec / 60)} min.` });
+            return;
+          }
+          const body = await readJsonBody(req);
+          const candidate = String(body.pin || body.password || '');
+          const validPin = safeCompare(candidate, effectiveCounterPin) || safeCompare(candidate, cfg.adminPassword);
+          if (!validPin) {
+            rateLimiter.record(loginKey);
+            sendJson(res, 401, { ok: false, error: 'Incorrect Counter PIN.' });
+            return;
+          }
+          const expMs = Date.now() + 24 * 3600 * 1000;
+          const cookieVal = signCounterCookie(expMs);
+          sendJson(
+            res,
+            200,
+            { ok: true },
+            { 'Set-Cookie': `kendra_counter=${encodeURIComponent(cookieVal)}; HttpOnly; Path=/; SameSite=Strict; Max-Age=86400` }
+          );
+          return;
+        }
+
+        if (method === 'POST' && pathname === '/api/counter/logout') {
+          sendJson(
+            res,
+            200,
+            { ok: true },
+            { 'Set-Cookie': 'kendra_counter=; HttpOnly; Path=/; SameSite=Strict; Max-Age=0' }
+          );
+          return;
+        }
+
+        if (!isCounterAuthenticated(req)) {
+          sendJson(res, 401, { ok: false, error: 'Counter PIN required.' });
+          return;
+        }
+
+        if (method === 'GET' && pathname === '/api/counter/overview') {
+          const settings = getSettings(db);
+          const overview = engine.counterGetOverview(settings.plans);
+          const lanIp = getPrimaryLanIpv4();
+          const portPart = cfg.port === 80 ? '' : `:${cfg.port}`;
+          sendJson(res, 200, {
+            ok: true,
+            portalUrl: `http://${lanIp}${portPart}/`,
+            hasCustomPin: Boolean(cfg.counterPin),
+            isAdmin: isAdminAuthenticated(req),
+            ...overview
+          });
+          return;
+        }
+
+        if (method === 'POST' && pathname === '/api/counter/dispense') {
+          const body = await readJsonBody(req);
+          const voucher = engine.counterDispenseVoucher(body);
+          const lanIp = getPrimaryLanIpv4();
+          const portPart = cfg.port === 80 ? '' : `:${cfg.port}`;
+          const portalUrl = `http://${lanIp}${portPart}/`;
+          sendJson(res, 200, {
+            ok: true,
+            voucher,
+            scanUrl: `${portalUrl}?voucher=${encodeURIComponent(voucher.code)}`
+          });
+          return;
+        }
+
+        if (method === 'POST' && pathname === '/api/counter/release') {
+          const body = await readJsonBody(req);
+          const result = engine.counterReleaseVoucher(body.code);
+          sendJson(res, 200, { ok: true, ...result });
+          return;
+        }
+
+        if (method === 'GET' && pathname === '/api/counter/status') {
+          const code = url.searchParams.get('code') || '';
+          const status = engine.counterGetVoucherStatus(code);
+          sendJson(res, 200, { ok: true, ...status });
+          return;
+        }
+      }
+
       // === ADMIN AUTH & MANAGEMENT API ===
       if (pathname.startsWith('/api/admin/') && !isAdminIpAllowed(getClientIp())) {
         sendJson(res, 403, { ok: false, error: 'Admin API is restricted to authorized management IPs.' });
@@ -600,9 +725,11 @@ export function createPortalServer(overrides = {}) {
           `).get();
 
           const sessionRows = db.prepare(`
-            SELECT * FROM vouchers
-            WHERE status IN ('active', 'paused')
-            ORDER BY CASE status WHEN 'active' THEN 0 ELSE 1 END, activated_at DESC
+            SELECT v.*, dn.nickname AS device_name
+            FROM vouchers v
+            LEFT JOIN device_notes dn ON dn.client_mac = v.assigned_mac
+            WHERE v.status IN ('active', 'paused')
+            ORDER BY CASE v.status WHEN 'active' THEN 0 ELSE 1 END, v.activated_at DESC
           `).all();
 
           const sessions = sessionRows.map((row) => {
@@ -610,6 +737,7 @@ export function createPortalServer(overrides = {}) {
               return {
                 code: row.code,
                 clientMac: row.assigned_mac,
+                deviceName: row.device_name || '',
                 status: 'active',
                 isGift: Boolean(row.is_gift),
                 note: row.note,
@@ -623,6 +751,7 @@ export function createPortalServer(overrides = {}) {
             return {
               code: row.code,
               clientMac: row.assigned_mac,
+              deviceName: row.device_name || '',
               status: 'paused',
               isGift: Boolean(row.is_gift),
               note: row.note,
@@ -635,12 +764,14 @@ export function createPortalServer(overrides = {}) {
           });
 
           const vouchers = db.prepare(`
-            SELECT code, duration_seconds, price_php, note, is_gift, status, assigned_mac,
-                   remaining_seconds, total_paused_seconds, pause_count, valid_until, created_at
-            FROM vouchers
-            ORDER BY CASE status WHEN 'active' THEN 0 WHEN 'paused' THEN 1 WHEN 'unused' THEN 2 ELSE 3 END,
-                     created_at DESC, code ASC
-            LIMIT 150
+            SELECT v.code, v.duration_seconds, v.price_php, v.note, v.is_gift, v.status, v.assigned_mac,
+                   v.remaining_seconds, v.total_paused_seconds, v.pause_count, v.valid_until,
+                   v.dispensed_at, v.created_at, dn.nickname AS device_name
+            FROM vouchers v
+            LEFT JOIN device_notes dn ON dn.client_mac = v.assigned_mac
+            ORDER BY CASE v.status WHEN 'active' THEN 0 WHEN 'paused' THEN 1 WHEN 'unused' THEN 2 ELSE 3 END,
+                     v.created_at DESC, v.code ASC
+            LIMIT 250
           `).all();
 
           const giftClaims = db.prepare(`
@@ -652,7 +783,10 @@ export function createPortalServer(overrides = {}) {
           `).all();
 
           const pauseLogs = db.prepare(`
-            SELECT * FROM pause_logs ORDER BY id DESC LIMIT 35
+            SELECT pl.*, dn.nickname AS device_name
+            FROM pause_logs pl
+            LEFT JOIN device_notes dn ON dn.client_mac = pl.client_mac
+            ORDER BY pl.id DESC LIMIT 40
           `).all();
 
           // Sales & Revenue tracker (local day / 7-day / month / all-time from activated paid vouchers)
@@ -690,6 +824,7 @@ export function createPortalServer(overrides = {}) {
             ok: true,
             serverTime: now,
             portalUrl: `http://${lanIp}${portPart}/`,
+            counterPath: cfg.counterPath,
             settings,
             omada: {
               mode: omada.mode,
@@ -747,7 +882,40 @@ export function createPortalServer(overrides = {}) {
           if (body.maxPauseHoldDays !== undefined) {
             updateSetting(db, 'max_pause_hold_days', Math.max(0, Math.min(365, Number(body.maxPauseHoldDays) || 0)));
           }
+          if (typeof body.bannerEnabled === 'boolean') {
+            updateSetting(db, 'banner_enabled', body.bannerEnabled ? '1' : '0');
+          }
+          if (typeof body.bannerText === 'string') {
+            updateSetting(db, 'banner_text', body.bannerText.trim().slice(0, 160));
+          }
+          if (body.bannerTone === 'promo' || body.bannerTone === 'info' || body.bannerTone === 'warn') {
+            updateSetting(db, 'banner_tone', body.bannerTone);
+          }
+          if (Array.isArray(body.plans)) {
+            updateSetting(db, 'plans_json', JSON.stringify(sanitizePlans(body.plans)));
+          }
           sendJson(res, 200, { ok: true, settings: getSettings(db) });
+          return;
+        }
+
+        if (method === 'POST' && pathname === '/api/admin/vouchers/quick-sell') {
+          const body = await readJsonBody(req);
+          const result = engine.quickSellVoucher(body);
+          sendJson(res, 200, { ok: true, ...result });
+          return;
+        }
+
+        if (method === 'POST' && pathname === '/api/admin/session/extend') {
+          const body = await readJsonBody(req);
+          const result = await engine.adminExtendSession(String(body.code || '').trim(), body.minutes);
+          sendJson(res, 200, { ok: true, ...result });
+          return;
+        }
+
+        if (method === 'POST' && pathname === '/api/admin/device/note') {
+          const body = await readJsonBody(req);
+          const result = engine.setDeviceNote(body.clientMac, body.nickname);
+          sendJson(res, 200, { ok: true, ...result });
           return;
         }
 
@@ -848,6 +1016,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(ROOT_DIR, 
     const portSuffix = cfg.port === 80 ? '' : `:${cfg.port}`;
     console.log(`Kendra Voucher WiFi Backend running (${cfg.omadaMode.toUpperCase()} mode) on port ${cfg.port}`);
     console.log(`  Portal : http://${displayHost}${portSuffix}/`);
+    console.log(`  Counter: http://${displayHost}${portSuffix}${cfg.counterPath}`);
     console.log(`  Admin  : http://${displayHost}${portSuffix}${cfg.adminPath}`);
     const mdnsSock = startMdnsResponder('kendra.local');
     server.headersTimeout = 15000;

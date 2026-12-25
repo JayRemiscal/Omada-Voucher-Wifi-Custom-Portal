@@ -17,6 +17,10 @@ const dbPath = path.join(tmpDir, 'test.db');
 const { server, db } = createPortalServer({
   dbPath,
   omadaMode: 'demo',
+  adminPath: '/admin',
+  counterPath: '/counter',
+  counterPin: '',
+  adminAllowIps: [],
   adminPassword: 'test-secret-password',
   defaultTheme: 'christmas-newyear'
 });
@@ -435,6 +439,152 @@ try {
   }
   console.log('PASS 20: Direct Chrome login auto-enriches Omada site/AP/SSID/radioId and retries 2.4/5 GHz band');
 
+  // 21-24. Quick-Sell Counter (no duplicate dispenses + auto-generate), Editable Plans & Banner,
+  //        Customer Device Nicknames, and 1-Click Bonus/Extend Time (active & paused)
+  const qs1 = await req('/api/admin/vouchers/quick-sell', 'POST', {
+    minutes: 300, pricePhp: 5, label: '5 hours (₱5)', codeFormat: 'words'
+  }, adminCookie);
+  assert.equal(qs1.status, 200);
+  assert.ok(qs1.json.voucher.code);
+
+  const qs2 = await req('/api/admin/vouchers/quick-sell', 'POST', {
+    minutes: 300, pricePhp: 5, label: '5 hours (₱5)', codeFormat: 'words'
+  }, adminCookie);
+  assert.equal(qs2.status, 200);
+  assert.notEqual(qs2.json.voucher.code, qs1.json.voucher.code, 'Back-to-back Quick-Sell must never hand out the same code twice');
+
+  const qsFresh = await req('/api/admin/vouchers/quick-sell', 'POST', {
+    minutes: 1440, pricePhp: 25, label: '24 hours (₱25)', codeFormat: 'numbers', codeLength: 8
+  }, adminCookie);
+  assert.equal(qsFresh.status, 200);
+  assert.equal(qsFresh.json.reusedStock, false);
+  assert.match(qsFresh.json.voucher.code, /^[1-9]\d{7}$/);
+  console.log('PASS 21: Quick-Sell Counter pulls unique undispensed stock and auto-generates when empty');
+
+  const planBannerRes = await req('/api/admin/settings', 'POST', {
+    bannerEnabled: true,
+    bannerTone: 'promo',
+    bannerText: 'Promo: ₱20 gets 24 hours today!',
+    plans: [
+      { label: '5 hours', minutes: 300, pricePhp: 5 },
+      { label: '12 hours', minutes: 720, pricePhp: 10 },
+      { label: '24 hours', minutes: 1440, pricePhp: 20 }
+    ]
+  }, adminCookie);
+  assert.equal(planBannerRes.status, 200);
+  assert.equal(planBannerRes.json.settings.plans.length, 3);
+  const portalWithBanner = await req(`/api/portal/state?clientMac=${macD}`);
+  assert.equal(portalWithBanner.status, 200);
+  assert.equal(portalWithBanner.json.banner.enabled, true);
+  assert.equal(portalWithBanner.json.banner.text, 'Promo: ₱20 gets 24 hours today!');
+  assert.equal(portalWithBanner.json.plans.length, 3);
+  assert.equal(portalWithBanner.json.plans[2].minutes, 1440);
+  console.log('PASS 22: Editable Voucher Plans & Live Announcement Banner verified');
+
+  const nickRes = await req('/api/admin/device/note', 'POST', {
+    clientMac: macD, nickname: 'Kuya Mark'
+  }, adminCookie);
+  assert.equal(nickRes.status, 200);
+  assert.equal(nickRes.json.nickname, 'Kuya Mark');
+
+  const beforeExtend = (await req('/api/admin/dashboard', 'GET', null, adminCookie)).json.sessions.find((s) => s.code === 'DEMO5H');
+  assert.equal(beforeExtend.deviceName, 'Kuya Mark');
+  const extActive = await req('/api/admin/session/extend', 'POST', { code: 'DEMO5H', minutes: 30 }, adminCookie);
+  assert.equal(extActive.status, 200);
+  assert.equal(extActive.json.addedSeconds, 1800);
+  assert.ok(extActive.json.remainingSeconds >= beforeExtend.remainingSeconds + 1795);
+
+  // Pause DEMO5H and extend while paused too
+  await req('/api/admin/session/pause', 'POST', { clientMac: macD }, adminCookie);
+  const beforePausedExt = (await req('/api/admin/dashboard', 'GET', null, adminCookie)).json.sessions.find((s) => s.code === 'DEMO5H');
+  const extPaused = await req('/api/admin/session/extend', 'POST', { code: 'DEMO5H', minutes: 60 }, adminCookie);
+  assert.equal(extPaused.status, 200);
+  assert.equal(extPaused.json.remainingSeconds, beforePausedExt.remainingSeconds + 3600);
+  const afterExtDash = await req('/api/admin/dashboard', 'GET', null, adminCookie);
+  assert.ok(afterExtDash.json.pauseLogs.some((l) => l.action === 'extend' && l.device_name === 'Kuya Mark'));
+  console.log('PASS 23 & 24: Customer Device Nicknames and 1-Click Bonus/Extend Time (active & paused) verified');
+
+  // 25-27. Standalone Counter QR Dispenser (separate Cashier PIN isolation, Admin stock dispense,
+  //        Cancel & Return to Stock, Live Scanned/Connected status polling, custom COUNTER_PATH)
+  const counterDbPath = path.join(tmpDir, 'counter-test.db');
+  const counterSrv = createPortalServer({
+    dbPath: counterDbPath,
+    omadaMode: 'demo',
+    adminPath: '/admin',
+    counterPath: '/kendra-qr',
+    counterPin: '2580',
+    adminAllowIps: [],
+    adminPassword: 'owner-admin-password'
+  });
+  await new Promise((resolve) => counterSrv.server.listen(0, '127.0.0.1', resolve));
+  try {
+    const cPort = counterSrv.server.address().port;
+    const cReq = async (route, method = 'GET', body = null, cookie = '') => {
+      const headers = { Accept: 'application/json' };
+      if (cookie) headers.Cookie = cookie;
+      if (body !== null) headers['Content-Type'] = 'application/json';
+      const r = await fetch(`http://127.0.0.1:${cPort}${route}`, {
+        method, headers, body: body !== null ? JSON.stringify(body) : undefined
+      });
+      const text = await r.text();
+      let json = null;
+      try { json = JSON.parse(text); } catch {}
+      return { status: r.status, headers: r.headers, json };
+    };
+
+    // Custom COUNTER_PATH serves 200; /counter and /public/counter.html return 404
+    assert.equal((await cReq('/kendra-qr')).status, 200);
+    assert.equal((await cReq('/counter')).status, 404);
+    assert.equal((await cReq('/public/counter.html')).status, 404);
+    assert.equal((await cReq('/api/counter/overview')).status, 401);
+
+    // Cashier logs in with separate COUNTER_PIN ('2580') -> allowed on /api/counter/*, BLOCKED on /api/admin/*
+    const cLogin = await cReq('/api/counter/login', 'POST', { pin: '2580' });
+    assert.equal(cLogin.status, 200);
+    const counterCookie = cLogin.headers.get('set-cookie').split(';')[0];
+    assert.equal((await cReq('/api/admin/dashboard', 'GET', null, counterCookie)).status, 401, 'Counter PIN must NOT grant Admin access');
+
+    // Overview shows 1 stock of DEMO5H (5h ₱5) and 1 stock of DEMO10H (10h ₱10)
+    const ov1 = await cReq('/api/counter/overview', 'GET', null, counterCookie);
+    assert.equal(ov1.status, 200);
+    const plan5 = ov1.json.planStock.find((p) => p.pricePhp === 5);
+    assert.equal(plan5.available, 1);
+
+    // Dispense 1 ₱5 voucher -> returns scanUrl with ?voucher=DEMO5H
+    const disp1 = await cReq('/api/counter/dispense', 'POST', { minutes: 300, pricePhp: 5 }, counterCookie);
+    assert.equal(disp1.status, 200);
+    assert.equal(disp1.json.voucher.code, 'DEMO5H');
+    assert.ok(disp1.json.scanUrl.includes('?voucher=DEMO5H'));
+
+    // Second dispense for ₱5 when stock is 0 returns 404 (never silently auto-generates)
+    const dispEmpty = await cReq('/api/counter/dispense', 'POST', { minutes: 300, pricePhp: 5 }, counterCookie);
+    assert.equal(dispEmpty.status, 404);
+
+    // Release unused voucher back to stock -> stock returns to 1 and can be dispensed again
+    const rel = await cReq('/api/counter/release', 'POST', { code: 'DEMO5H' }, counterCookie);
+    assert.equal(rel.status, 200);
+    const dispAgain = await cReq('/api/counter/dispense', 'POST', { minutes: 300, pricePhp: 5 }, counterCookie);
+    assert.equal(dispAgain.status, 200);
+    assert.equal(dispAgain.json.voucher.code, 'DEMO5H');
+
+    // Status polling: claimed=false before scan, claimed=true after customer redeems, and release blocked (409)
+    const stBefore = await cReq('/api/counter/status?code=DEMO5H', 'GET', null, counterCookie);
+    assert.equal(stBefore.status, 200);
+    assert.equal(stBefore.json.claimed, false);
+
+    const custScan = await cReq('/api/portal/redeem', 'POST', { code: 'DEMO5H', clientMac: 'AA-BB-CC-11-22-09' });
+    assert.equal(custScan.status, 200);
+
+    const stAfter = await cReq('/api/counter/status?code=DEMO5H', 'GET', null, counterCookie);
+    assert.equal(stAfter.status, 200);
+    assert.equal(stAfter.json.claimed, true);
+    const relUsed = await cReq('/api/counter/release', 'POST', { code: 'DEMO5H' }, counterCookie);
+    assert.equal(relUsed.status, 409, 'Already-used voucher cannot be returned to stock');
+  } finally {
+    await new Promise((resolve) => counterSrv.server.close(resolve));
+  }
+  console.log('PASS 25-27: Standalone Counter QR Dispenser (PIN isolation, stock dispense, release, live scan status) verified');
+
   // 9. Admin brute-force lockout after 5 wrong passwords (run last since it locks this IP)
   for (let i = 0; i < 5; i++) {
     const bad = await req('/api/admin/login', 'POST', { password: `wrong-${i}` });
@@ -444,7 +594,7 @@ try {
   assert.equal(locked.status, 429, 'Admin login should lock out after 5 failed attempts');
   console.log('PASS 9: Admin brute-force login lockout verified');
 
-  console.log('\nALL 20 SECURITY, PAUSE/RESUME & UPGRADE TESTS PASSED SUCCESSFULLY!');
+  console.log('\nALL 27 SECURITY, COUNTER QR & PAUSE/RESUME TESTS PASSED SUCCESSFULLY!');
 } finally {
   await new Promise((resolve) => server.close(resolve));
   fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });

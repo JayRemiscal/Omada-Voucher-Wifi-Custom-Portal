@@ -31,6 +31,14 @@
   }
   const omadaCtx = urlCtx.clientMac ? urlCtx : savedOmadaCtx;
   const previewThemeParam = qs.get('theme') || '';
+  let pendingScannedVoucher = (qs.get('voucher') || qs.get('code') || '').trim();
+  if (pendingScannedVoucher && window.history && window.history.replaceState) {
+    const cleanParams = new URLSearchParams(window.location.search);
+    cleanParams.delete('voucher');
+    cleanParams.delete('code');
+    const qsStr = cleanParams.toString();
+    window.history.replaceState({}, '', `${window.location.pathname}${qsStr ? `?${qsStr}` : ''}`);
+  }
 
   const el = {
     html: document.documentElement,
@@ -41,6 +49,9 @@
     greeting: document.getElementById('greeting'),
     intro: document.getElementById('intro-copy'),
     footer: document.getElementById('portal-footer'),
+    portalBanner: document.getElementById('portal-banner'),
+    ratesList: document.getElementById('rates-list'),
+    lowTimeAlert: document.getElementById('low-time-alert'),
     notice: document.getElementById('oper-hint'),
     loginView: document.getElementById('login-view'),
     sessionView: document.getElementById('session-view'),
@@ -149,6 +160,33 @@
     el.notice.style.display = 'none';
   }
 
+  function applyBanner(banner) {
+    if (!el.portalBanner) return;
+    if (banner && banner.enabled && banner.text) {
+      el.portalBanner.textContent = banner.text;
+      const tone = banner.tone === 'info' || banner.tone === 'warn' ? banner.tone : 'promo';
+      el.portalBanner.className = `portal-banner ${tone}`;
+      el.portalBanner.hidden = false;
+    } else {
+      el.portalBanner.hidden = true;
+    }
+  }
+
+  function applyPlans(plans) {
+    if (!el.ratesList || !Array.isArray(plans) || !plans.length) return;
+    el.ratesList.innerHTML = '';
+    for (const p of plans) {
+      const wrap = document.createElement('div');
+      const dt = document.createElement('dt');
+      const dd = document.createElement('dd');
+      dt.textContent = p.label || '';
+      dd.textContent = `\u20B1${Number(p.pricePhp || 0).toLocaleString()}`;
+      wrap.appendChild(dt);
+      wrap.appendChild(dd);
+      el.ratesList.appendChild(wrap);
+    }
+  }
+
   function applyTheme(themeName) {
     const t = themeName === 'normal' ? 'normal' : 'christmas-newyear';
     state.theme = t;
@@ -245,6 +283,9 @@
       el.timerCaption.textContent = 'Remaining Wi-Fi Time';
       el.metaExpiryLabel.textContent = 'Expires at';
       el.metaExpiryVal.textContent = formatClockTime(s.expiresAt);
+      if (el.lowTimeAlert) {
+        el.lowTimeAlert.hidden = !(rem > 0 && rem <= 900);
+      }
       if (rem === 0) {
         // Re-sync with server when timer reaches zero
         loadPortalState();
@@ -255,6 +296,9 @@
       el.metaExpiryLabel.textContent = 'Expires at';
       el.metaExpiryVal.textContent = 'Paused';
       el.btnResumeText.textContent = 'Resume Time';
+      if (el.lowTimeAlert) {
+        el.lowTimeAlert.hidden = true;
+      }
     }
   }
 
@@ -360,8 +404,29 @@
       state.gift = data.gift;
 
       applyTheme(data.theme);
+      applyBanner(data.banner);
+      applyPlans(data.plans);
       el.demoBar.hidden = data.omadaMode !== 'demo' || Boolean(omadaCtx.clientMac);
       renderView();
+
+      // Handle Scan-to-Connect QR (?voucher=CODE) once on initial load
+      if (pendingScannedVoucher) {
+        const scanned = pendingScannedVoucher;
+        pendingScannedVoucher = '';
+        if (state.session) {
+          if (el.topupDialog && el.topupCode) {
+            el.topupError.style.display = 'none';
+            el.topupCode.value = scanned;
+            el.topupDialog.showModal();
+          }
+        } else {
+          el.voucherInput.value = scanned;
+          el.voucherInput.classList.remove('voucher-applied');
+          void el.voucherInput.offsetWidth;
+          el.voucherInput.classList.add('voucher-applied');
+          redeemCode(scanned);
+        }
+      }
     } catch (err) {
       showNotice(err.message);
     }
@@ -604,6 +669,14 @@
   }
 
   // Add Voucher / Top-Up Time Modal
+  if (el.lowTimeAlert && el.topupDialog) {
+    el.lowTimeAlert.addEventListener('click', () => {
+      el.topupError.style.display = 'none';
+      el.topupCode.value = '';
+      el.topupDialog.showModal();
+      el.topupCode.focus();
+    });
+  }
   if (el.btnTopupOpen && el.topupDialog) {
     el.btnTopupOpen.addEventListener('click', () => {
       el.topupError.style.display = 'none';

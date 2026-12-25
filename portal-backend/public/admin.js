@@ -7,9 +7,20 @@
   const posterUrlInput = document.getElementById('poster-url-input');
   const posterQrBox = document.getElementById('poster-qr-box');
   const posterUrlCaption = document.getElementById('poster-url-caption');
+  const posterRatesPreview = document.getElementById('poster-rates-preview');
+  const quickSellDialog = document.getElementById('quicksell-dialog');
+  const quickSellGrid = document.getElementById('quicksell-grid');
+  const genPresetsEl = document.getElementById('gen-presets');
+  const plansEditorList = document.getElementById('plans-editor-list');
+  const sessionSearchInput = document.getElementById('session-search');
+  const voucherSearchInput = document.getElementById('voucher-search');
 
   let dashData = null;
   let lastGeneratedVouchers = [];
+  let lastQuickSell = null;
+  let lastQuickSellPlan = null;
+  let editablePlans = [];
+  let plansDirty = false;
   let alertTimer = null;
 
   function showAlert(msg, isError = false) {
@@ -72,6 +83,11 @@
     modeBadge.textContent = data.omada.mode === 'live' ? 'LIVE OMADA' : 'DEMO MODE';
     modeBadge.className = 'mode-badge' + (data.omada.mode === 'live' ? ' live' : '');
 
+    const counterLink = document.getElementById('link-counter-qr');
+    if (counterLink && data.counterPath) {
+      counterLink.href = data.counterPath;
+    }
+
     // Sales & Revenue
     if (data.sales) {
       document.getElementById('sales-today').textContent = formatPhp(data.sales.todayPhp);
@@ -121,31 +137,28 @@
     document.getElementById('set-gift-label').value = data.settings.giftLabel || '';
     document.getElementById('set-max-pauses').value = data.settings.maxPausesPerVoucher || 0;
     document.getElementById('set-pause-hold-days').value = data.settings.maxPauseHoldDays || 0;
+    document.getElementById('set-banner-enabled').checked = Boolean(data.settings.bannerEnabled);
+    document.getElementById('set-banner-tone').value = data.settings.bannerTone || 'promo';
+    document.getElementById('set-banner-text').value = data.settings.bannerText || '';
 
-    // Live & paused sessions
-    const sessBody = document.getElementById('sessions-body');
-    if (!data.sessions.length) {
-      sessBody.innerHTML = '<tr><td colspan="7" class="empty">No active or paused sessions right now.</td></tr>';
-    } else {
-      sessBody.innerHTML = data.sessions.map((s) => `
-        <tr>
-          <td class="mono">${escapeHtml(s.code)}${s.isGift ? '<span class="pill gift">Gift</span>' : ''}</td>
-          <td class="mono">${escapeHtml(s.clientMac)}</td>
-          <td><span class="pill ${s.status}">${s.status}</span></td>
-          <td>${formatDur(s.remainingSeconds)}</td>
-          <td>${s.status === 'paused' ? formatDur(s.pausedForSeconds) : '—'}</td>
-          <td>+${formatDur(s.totalPausedSeconds)}</td>
-          <td class="actions-cell">
-            ${s.status === 'active'
-              ? `<button class="btn warn small" data-pause-mac="${escapeHtml(s.clientMac)}">Pause</button>`
-              : `<button class="btn primary small" data-resume-mac="${escapeHtml(s.clientMac)}">Resume</button>`}
-            <button class="btn ghost small" data-unbind-code="${escapeHtml(s.code)}" title="Unbind device MAC so customer can re-enter this code on a new/rotated MAC">Unbind</button>
-            <button class="btn danger small" data-revoke-code="${escapeHtml(s.code)}">Revoke</button>
-          </td>
-        </tr>
-      `).join('');
+    const DEFAULT_PLANS = [
+      { label: '5 hours', minutes: 300, pricePhp: 5 },
+      { label: '10 hours', minutes: 600, pricePhp: 10 },
+      { label: '15 hours', minutes: 900, pricePhp: 15 },
+      { label: '20 hours', minutes: 1200, pricePhp: 20 }
+    ];
+    const plans = Array.isArray(data.settings.plans) && data.settings.plans.length
+      ? data.settings.plans
+      : DEFAULT_PLANS;
+    renderQuickSellButtons(plans, data.vouchers || []);
+    renderGeneratorPresets(plans);
+    renderPosterRatesPreview(plans);
+    if (!plansDirty) {
+      editablePlans = plans.map((p) => ({ ...p }));
+      renderPlansEditor();
     }
 
+    renderSessions();
     renderVouchers();
 
     // Activity logs
@@ -155,14 +168,16 @@
     } else {
       logsBody.innerHTML = data.pauseLogs.map((l) => {
         const cls =
-          (l.action === 'topup' || l.action === 'unbind') ? 'topup'
+          l.action === 'extend' ? 'extend'
+            : (l.action === 'topup' || l.action === 'unbind') ? 'topup'
             : (l.action === 'resume' || l.action === 'activate') ? 'active'
             : l.action === 'pause' ? 'paused'
             : 'expired';
+        const who = l.device_name ? `${l.device_name} (${l.client_mac})` : l.client_mac;
         return `
           <tr>
             <td><span class="pill ${cls}">${escapeHtml(l.action)}</span></td>
-            <td class="mono">${escapeHtml(l.voucher_code)}<br><small style="color:#64748b">${escapeHtml(l.client_mac)}</small></td>
+            <td class="mono">${escapeHtml(l.voucher_code)}<br><small style="color:#64748b">${escapeHtml(who)}</small></td>
             <td>${l.added_seconds > 0 ? `+${formatDur(l.added_seconds)}` : '—'}</td>
             <td>${new Date(l.created_at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' })}</td>
           </tr>
@@ -171,13 +186,123 @@
     }
   }
 
+  function renderQuickSellButtons(plans, vouchers) {
+    quickSellGrid.innerHTML = plans.map((p, idx) => {
+      const secs = Number(p.minutes) * 60;
+      const stock = vouchers.filter((v) =>
+        v.status === 'unused' && !v.is_gift && !v.assigned_mac && !v.dispensed_at &&
+        v.duration_seconds === secs && v.price_php === Number(p.pricePhp)
+      ).length;
+      return `
+        <button type="button" class="qs-plan-btn" data-qs-index="${idx}">
+          <span class="qs-plan-price">${formatPhp(p.pricePhp)}</span>
+          <span class="qs-plan-label">${escapeHtml(p.label)}</span>
+          <span class="qs-plan-stock">${stock > 0 ? `${stock} ready in stock` : 'Auto-generates fresh'}</span>
+        </button>
+      `;
+    }).join('');
+  }
+
+  function renderGeneratorPresets(plans) {
+    const planChips = plans.map((p) => {
+      const shortDur = p.minutes >= 60 && p.minutes % 60 === 0 ? `${p.minutes / 60}h` : `${p.minutes}m`;
+      const note = `${p.label} (${formatPhp(p.pricePhp)})`;
+      return `<button type="button" class="chip" data-mins="${p.minutes}" data-price="${p.pricePhp}" data-note="${escapeHtml(note)}" data-gift="0">${escapeHtml(shortDur)} · ${formatPhp(p.pricePhp)}</button>`;
+    }).join('');
+    genPresetsEl.innerHTML = planChips +
+      `<button type="button" class="chip gift" data-mins="60" data-price="0" data-note="FREE HOLIDAY GIFT (1 hr)" data-gift="1">1h · Free Gift</button>`;
+  }
+
+  function renderPosterRatesPreview(plans) {
+    if (!posterRatesPreview) return;
+    posterRatesPreview.innerHTML = plans.map((p) =>
+      `<span><strong>${escapeHtml(p.label)}</strong> · ${formatPhp(p.pricePhp)}</span>`
+    ).join('');
+  }
+
+  function renderPlansEditor() {
+    if (!editablePlans.length) {
+      plansEditorList.innerHTML = '<p class="muted small" style="margin:0;">No plans loaded yet. Restart the backend if you just updated, or click <strong>+ Add Plan</strong>.</p>';
+      return;
+    }
+    plansEditorList.innerHTML = editablePlans.map((p, i) => `
+      <div class="plan-row" data-plan-idx="${i}">
+        <label class="field">
+          <span>Plan Label</span>
+          <input type="text" data-plan-field="label" value="${escapeHtml(p.label)}" placeholder="e.g. 5 hours" maxlength="30">
+        </label>
+        <label class="field">
+          <span>Minutes</span>
+          <input type="number" data-plan-field="minutes" value="${p.minutes}" min="1" max="43200" placeholder="300">
+        </label>
+        <label class="field">
+          <span>Price (₱)</span>
+          <input type="number" data-plan-field="pricePhp" value="${p.pricePhp}" min="0" max="99999" placeholder="5">
+        </label>
+        <button type="button" class="btn ghost small plan-rm-btn" data-remove-plan="${i}" ${editablePlans.length <= 1 ? 'disabled' : ''} title="Remove plan">×</button>
+      </div>
+    `).join('');
+  }
+
+  function renderSessions() {
+    if (!dashData) return;
+    const q = (sessionSearchInput.value || '').trim().toLowerCase();
+    const list = (dashData.sessions || []).filter((s) => {
+      if (!q) return true;
+      return (
+        String(s.code || '').toLowerCase().includes(q) ||
+        String(s.clientMac || '').toLowerCase().includes(q) ||
+        String(s.deviceName || '').toLowerCase().includes(q)
+      );
+    });
+    const sessBody = document.getElementById('sessions-body');
+    if (!list.length) {
+      sessBody.innerHTML = `<tr><td colspan="7" class="empty">${q ? 'No sessions match your search.' : 'No active or paused sessions right now.'}</td></tr>`;
+      return;
+    }
+    sessBody.innerHTML = list.map((s) => `
+      <tr>
+        <td class="mono">${escapeHtml(s.code)}${s.isGift ? '<span class="pill gift">Gift</span>' : ''}</td>
+        <td>
+          <div class="cust-cell">
+            <div>
+              ${s.deviceName ? `<span class="cust-name">${escapeHtml(s.deviceName)}</span>` : ''}
+              <span class="cust-mac">${escapeHtml(s.clientMac)}</span>
+            </div>
+            <button type="button" class="icon-edit-btn" data-rename-mac="${escapeHtml(s.clientMac)}" data-current-name="${escapeHtml(s.deviceName || '')}" title="Set customer nickname">✎</button>
+          </div>
+        </td>
+        <td><span class="pill ${s.status}">${s.status}</span></td>
+        <td>${formatDur(s.remainingSeconds)}</td>
+        <td>${s.status === 'paused' ? formatDur(s.pausedForSeconds) : '—'}</td>
+        <td>+${formatDur(s.totalPausedSeconds)}</td>
+        <td class="actions-cell">
+          ${s.status === 'active'
+            ? `<button class="btn warn small" data-pause-mac="${escapeHtml(s.clientMac)}">Pause</button>`
+            : `<button class="btn primary small" data-resume-mac="${escapeHtml(s.clientMac)}">Resume</button>`}
+          <button class="btn extend small" data-extend-code="${escapeHtml(s.code)}" data-extend-mins="30" title="Add +30 minutes bonus time">+30m</button>
+          <button class="btn extend small" data-extend-code="${escapeHtml(s.code)}" data-extend-mins="60" title="Add +1 hour bonus time">+1h</button>
+          <button class="btn ghost small" data-unbind-code="${escapeHtml(s.code)}" title="Unbind device MAC so customer can re-enter this code on a new/rotated MAC">Unbind</button>
+          <button class="btn danger small" data-revoke-code="${escapeHtml(s.code)}">Revoke</button>
+        </td>
+      </tr>
+    `).join('');
+  }
+
   function renderVouchers() {
     if (!dashData) return;
     const filter = document.getElementById('voucher-filter').value;
+    const q = (voucherSearchInput.value || '').trim().toLowerCase();
     const list = dashData.vouchers.filter((v) => {
-      if (filter === 'all') return true;
-      if (filter === 'gift') return Boolean(v.is_gift);
-      return v.status === filter;
+      if (filter === 'gift' && !v.is_gift) return false;
+      if (filter !== 'all' && filter !== 'gift' && v.status !== filter) return false;
+      if (!q) return true;
+      return (
+        String(v.code || '').toLowerCase().includes(q) ||
+        String(v.note || '').toLowerCase().includes(q) ||
+        String(v.assigned_mac || '').toLowerCase().includes(q) ||
+        String(v.device_name || '').toLowerCase().includes(q)
+      );
     });
     const body = document.getElementById('vouchers-body');
     if (!list.length) {
@@ -186,7 +311,10 @@
     }
     body.innerHTML = list.map((v) => `
       <tr>
-        <td class="mono">${escapeHtml(v.code)}${v.is_gift ? '<span class="pill gift">Gift</span>' : ''}</td>
+        <td class="mono">
+          ${escapeHtml(v.code)}${v.is_gift ? '<span class="pill gift">Gift</span>' : ''}
+          ${v.device_name ? `<br><small style="color:#0f766e">${escapeHtml(v.device_name)}</small>` : ''}
+        </td>
         <td>${formatDur(v.duration_seconds)}${v.price_php ? ` · ${formatPhp(v.price_php)}` : ''}</td>
         <td><span class="pill ${v.status}">${v.status}</span></td>
         <td>
@@ -198,32 +326,42 @@
     `).join('');
   }
 
-  // Printable cut-out voucher sheet
+  // Printable cut-out voucher sheet with Scan-to-Connect QR codes
   function openVoucherPrintSheet(vouchers, titleText) {
     if (!vouchers || !vouchers.length) {
       showAlert('No vouchers to print.', true);
       return;
     }
-    const portalUrl = (dashData && dashData.portalUrl) || `${window.location.origin}/`;
+    const portalUrl = ((dashData && dashData.portalUrl) || `${window.location.origin}/`).replace(/\/+$/, '') + '/';
     const cardsHtml = vouchers.map((v) => {
       const secs = v.durationSeconds ?? v.duration_seconds ?? 0;
       const price = v.pricePhp ?? v.price_php ?? 0;
       const isGift = Boolean(v.isGift ?? v.is_gift);
       const badge = isGift ? 'FREE GIFT' : (price > 0 ? formatPhp(price) : 'VOUCHER');
+      const scanUrl = `${portalUrl}?voucher=${encodeURIComponent(v.code)}`;
+      let qrSvg = '';
+      try {
+        qrSvg = window.KendraQR.toSvg(scanUrl, { pixelSize: 66, quietZone: 2, fg: '#0f4c54', bg: '#ffffff' });
+      } catch {}
       return `
         <div class="ticket">
           <div class="t-top">
             <span class="t-brand">Kendra Voucher WiFi</span>
             <span class="t-price">${escapeHtml(badge)}</span>
           </div>
-          <div class="t-code">${escapeHtml(v.code)}</div>
-          <div class="t-meta"><strong>${escapeHtml(formatDur(secs))}</strong> &middot; 1 Device Only</div>
-          <div class="t-foot">Bahay Ni Kendra &middot; Pause/Resume: ${escapeHtml(portalUrl)}</div>
+          <div class="t-body">
+            <div class="t-qr">${qrSvg}</div>
+            <div class="t-info">
+              <div class="t-code">${escapeHtml(v.code)}</div>
+              <div class="t-meta"><strong>${escapeHtml(formatDur(secs))}</strong> &middot; 1 Device</div>
+              <div class="t-foot">Scan QR or visit ${escapeHtml(portalUrl)}</div>
+            </div>
+          </div>
         </div>
       `;
     }).join('');
 
-    const w = window.open('', '_blank', 'width=900,height=700');
+    const w = window.open('', '_blank', 'width=940,height=720');
     if (!w) {
       showAlert('Pop-up blocked — please allow pop-ups to print vouchers.', true);
       return;
@@ -235,13 +373,16 @@
   .bar{display:flex;justify-content:space-between;align-items:center;margin-bottom:16px;padding-bottom:10px;border-bottom:1px solid #cbd5e1}
   .bar button{padding:9px 16px;border-radius:8px;border:0;background:#0d9488;color:#fff;font-weight:700;cursor:pointer}
   .grid{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
-  .ticket{border:1.5px dashed #64748b;border-radius:10px;padding:11px 12px;break-inside:avoid;background:#fff}
+  .ticket{border:1.5px dashed #64748b;border-radius:10px;padding:10px 11px;break-inside:avoid;background:#fff}
   .t-top{display:flex;justify-content:space-between;align-items:center;margin-bottom:7px}
-  .t-brand{font-size:11px;font-weight:800;color:#0f4c54;text-transform:uppercase;letter-spacing:.4px}
-  .t-price{font-size:12px;font-weight:800;padding:2px 7px;border-radius:999px;background:#e6f7f5;color:#0f4c54}
-  .t-code{font-family:ui-monospace,Consolas,monospace;font-size:19px;font-weight:800;letter-spacing:1.4px;text-align:center;padding:7px 4px;border-radius:7px;background:#f8fafc;border:1px solid #e2e8f0;color:#0f172a;overflow-wrap:anywhere}
-  .t-meta{text-align:center;font-size:12px;color:#334155;margin-top:6px}
-  .t-foot{text-align:center;font-size:9.5px;color:#64748b;margin-top:4px;word-break:break-all}
+  .t-brand{font-size:10.5px;font-weight:800;color:#0f4c54;text-transform:uppercase;letter-spacing:.4px}
+  .t-price{font-size:11.5px;font-weight:800;padding:2px 7px;border-radius:999px;background:#e6f7f5;color:#0f4c54}
+  .t-body{display:flex;align-items:center;gap:9px}
+  .t-qr{flex:none;line-height:0;border:1px solid #e2e8f0;border-radius:6px;padding:2px;background:#fff}
+  .t-info{min-width:0;flex:1}
+  .t-code{font-family:ui-monospace,Consolas,monospace;font-size:16.5px;font-weight:800;letter-spacing:1.1px;text-align:center;padding:6px 4px;border-radius:6px;background:#f8fafc;border:1px solid #e2e8f0;color:#0f172a;overflow-wrap:anywhere}
+  .t-meta{text-align:center;font-size:11.5px;color:#334155;margin-top:5px}
+  .t-foot{text-align:center;font-size:9px;color:#64748b;margin-top:3px;word-break:break-all}
   @media print{.bar{display:none} body{margin:8mm}}
 </style></head><body>
   <div class="bar"><strong>${escapeHtml(titleText)} (${vouchers.length} tickets)</strong><button onclick="window.print()">Print Sheet</button></div>
@@ -264,6 +405,14 @@
   function openPosterPrintWindow() {
     const url = (posterUrlInput.value || '').trim() || `${window.location.origin}/`;
     const svg = window.KendraQR.toSvg(url, { pixelSize: 320, quietZone: 4, fg: '#0f4c54', bg: '#ffffff' });
+    const plans = (dashData && dashData.settings && dashData.settings.plans) || [
+      { label: '5 hours', pricePhp: 5 },
+      { label: '10 hours', pricePhp: 10 },
+      { label: '15 hours', pricePhp: 15 },
+      { label: '20 hours', pricePhp: 20 }
+    ];
+    const ratesCols = Math.min(4, Math.max(1, plans.length));
+    const ratesHtml = plans.map((p) => `<div><strong>${formatPhp(p.pricePhp)}</strong><span>${escapeHtml(p.label)}</span></div>`).join('');
     const w = window.open('', '_blank', 'width=800,height=950');
     if (!w) {
       showAlert('Pop-up blocked — please allow pop-ups to print the QR poster.', true);
@@ -281,7 +430,7 @@
   .qr{display:inline-block;padding:14px;border:2px solid #cbd5e1;border-radius:18px;background:#fff}
   .cta{font-size:22px;font-weight:800;color:#0f172a;margin:20px 0 6px}
   .url{font-family:ui-monospace,Consolas,monospace;font-size:18px;font-weight:700;color:#0d9488;margin-bottom:22px}
-  .rates{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;padding:16px;border-radius:14px;background:#f0fdfa;border:1.5px solid #99f6e4}
+  .rates{display:grid;grid-template-columns:repeat(${ratesCols},1fr);gap:10px;padding:16px;border-radius:14px;background:#f0fdfa;border:1.5px solid #99f6e4}
   .rates strong{display:block;font-size:26px;color:#0f4c54}
   .rates span{font-size:14px;color:#475569;font-weight:600}
   .foot{margin-top:18px;font-size:15px;color:#334155;font-weight:600}
@@ -295,12 +444,7 @@
     <div class="qr">${svg}</div>
     <div class="cta">Scan to Check Time, Pause, Resume, or Add Voucher</div>
     <div class="url">${escapeHtml(url)}</div>
-    <div class="rates">
-      <div><strong>₱5</strong><span>5 hours</span></div>
-      <div><strong>₱10</strong><span>10 hours</span></div>
-      <div><strong>₱15</strong><span>15 hours</span></div>
-      <div><strong>₱20</strong><span>20 hours</span></div>
-    </div>
+    <div class="rates">${ratesHtml}</div>
     <p class="foot">Buy vouchers at Bahay Ni Kendra &middot; Tap Pause Time anytime you take a break!</p>
   </div>
 </body></html>`);
@@ -390,24 +534,117 @@
         giftValidUntil: document.getElementById('set-gift-until').value,
         giftLabel: document.getElementById('set-gift-label').value,
         maxPausesPerVoucher: Number(document.getElementById('set-max-pauses').value || 0),
-        maxPauseHoldDays: Number(document.getElementById('set-pause-hold-days').value || 0)
+        maxPauseHoldDays: Number(document.getElementById('set-pause-hold-days').value || 0),
+        bannerEnabled: document.getElementById('set-banner-enabled').checked,
+        bannerTone: document.getElementById('set-banner-tone').value,
+        bannerText: document.getElementById('set-banner-text').value
       });
-      showAlert('Portal settings saved.');
+      showAlert('Portal settings & announcement banner saved.');
       await refresh();
     } catch (err) {
       showAlert(err.message, true);
     }
   });
 
-  // Preset voucher buttons
-  document.querySelectorAll('.chip[data-mins]').forEach((chip) => {
-    chip.addEventListener('click', () => {
-      document.getElementById('gen-mins').value = chip.dataset.mins;
-      document.getElementById('gen-price').value = chip.dataset.price;
-      document.getElementById('gen-note').value = chip.dataset.note;
-      document.getElementById('gen-is-gift').checked = chip.dataset.gift === '1';
-    });
+  // Preset voucher buttons (delegated since plans are dynamic)
+  genPresetsEl.addEventListener('click', (e) => {
+    const chip = e.target.closest('.chip[data-mins]');
+    if (!chip) return;
+    document.getElementById('gen-mins').value = chip.dataset.mins;
+    document.getElementById('gen-price').value = chip.dataset.price;
+    document.getElementById('gen-note').value = chip.dataset.note;
+    document.getElementById('gen-is-gift').checked = chip.dataset.gift === '1';
   });
+
+  // Quick-Sell Counter flow
+  async function runQuickSell(plan) {
+    if (!plan) return;
+    lastQuickSellPlan = plan;
+    try {
+      const res = await api('/api/admin/vouchers/quick-sell', 'POST', {
+        minutes: plan.minutes,
+        pricePhp: plan.pricePhp,
+        label: `${plan.label} (${formatPhp(plan.pricePhp)})`,
+        codeFormat: genFormatEl.value,
+        codeLength: Number(genLengthEl.value),
+        prefix: genPrefixEl.value
+      });
+      lastQuickSell = res.voucher;
+      const portalBase = ((dashData && dashData.portalUrl) || `${window.location.origin}/`).replace(/\/+$/, '') + '/';
+      const scanUrl = `${portalBase}?voucher=${encodeURIComponent(res.voucher.code)}`;
+      document.getElementById('qs-plan-badge').textContent = `${plan.label} · ${formatPhp(plan.pricePhp)}`;
+      document.getElementById('qs-source-badge').textContent = res.reusedStock ? 'From stock' : 'Freshly generated';
+      document.getElementById('qs-code').textContent = res.voucher.code;
+      document.getElementById('qs-qr-box').innerHTML = window.KendraQR.toSvg(scanUrl, {
+        pixelSize: 210, quietZone: 4, fg: '#0f4c54', bg: '#ffffff'
+      });
+      if (!quickSellDialog.open) quickSellDialog.showModal();
+      await refresh();
+    } catch (err) {
+      showAlert(err.message, true);
+    }
+  }
+
+  quickSellGrid.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-qs-index]');
+    if (!btn || !dashData) return;
+    const plan = (dashData.settings.plans || [])[Number(btn.dataset.qsIndex)];
+    runQuickSell(plan);
+  });
+  quickSellDialog.addEventListener('click', (e) => { if (e.target === quickSellDialog) quickSellDialog.close(); });
+  document.getElementById('btn-qs-copy').addEventListener('click', () => {
+    if (!lastQuickSell) return;
+    if (navigator.clipboard) navigator.clipboard.writeText(lastQuickSell.code).catch(() => {});
+    showAlert(`Copied ${lastQuickSell.code} to clipboard.`);
+  });
+  document.getElementById('btn-qs-print').addEventListener('click', () => {
+    if (!lastQuickSell) return;
+    openVoucherPrintSheet([lastQuickSell], `Kendra Voucher — ${lastQuickSell.code}`);
+  });
+  document.getElementById('btn-qs-another').addEventListener('click', () => {
+    runQuickSell(lastQuickSellPlan);
+  });
+
+  // Editable Voucher Plans
+  plansEditorList.addEventListener('input', (e) => {
+    const row = e.target.closest('[data-plan-idx]');
+    const field = e.target.getAttribute('data-plan-field');
+    if (!row || !field) return;
+    const idx = Number(row.dataset.planIdx);
+    if (!editablePlans[idx]) return;
+    plansDirty = true;
+    editablePlans[idx][field] = field === 'label' ? e.target.value : Number(e.target.value || 0);
+  });
+  plansEditorList.addEventListener('click', (e) => {
+    const rm = e.target.getAttribute('data-remove-plan');
+    if (rm === null) return;
+    if (editablePlans.length <= 1) return;
+    plansDirty = true;
+    editablePlans.splice(Number(rm), 1);
+    renderPlansEditor();
+  });
+  document.getElementById('btn-add-plan').addEventListener('click', () => {
+    if (editablePlans.length >= 8) {
+      showAlert('Maximum of 8 plans reached.', true);
+      return;
+    }
+    plansDirty = true;
+    editablePlans.push({ label: '24 hours', minutes: 1440, pricePhp: 25 });
+    renderPlansEditor();
+  });
+  document.getElementById('btn-save-plans').addEventListener('click', async () => {
+    try {
+      await api('/api/admin/settings', 'POST', { plans: editablePlans });
+      plansDirty = false;
+      showAlert('Voucher plans & portal rates updated!');
+      await refresh();
+    } catch (err) {
+      showAlert(err.message, true);
+    }
+  });
+
+  sessionSearchInput.addEventListener('input', renderSessions);
+  voucherSearchInput.addEventListener('input', renderVouchers);
 
   // Voucher format selector & live sample preview
   const genFormatEl = document.getElementById('gen-format');
@@ -505,6 +742,9 @@
   document.body.addEventListener('click', async (e) => {
     const pauseMac = e.target.getAttribute('data-pause-mac');
     const resumeMac = e.target.getAttribute('data-resume-mac');
+    const extendCode = e.target.getAttribute('data-extend-code');
+    const extendMins = e.target.getAttribute('data-extend-mins');
+    const renameMac = e.target.getAttribute('data-rename-mac');
     const unbindCode = e.target.getAttribute('data-unbind-code');
     const revokeCode = e.target.getAttribute('data-revoke-code');
     const deleteCode = e.target.getAttribute('data-delete-code');
@@ -516,6 +756,18 @@
       } else if (resumeMac) {
         const r = await api('/api/admin/session/resume', 'POST', { clientMac: resumeMac });
         showAlert(r.message);
+        await refresh();
+      } else if (extendCode) {
+        const mins = Number(extendMins || 30);
+        const r = await api('/api/admin/session/extend', 'POST', { code: extendCode, minutes: mins });
+        showAlert(r.message);
+        await refresh();
+      } else if (renameMac) {
+        const current = e.target.getAttribute('data-current-name') || '';
+        const name = window.prompt(`Customer nickname for ${renameMac} (leave blank to clear):`, current);
+        if (name === null) return;
+        await api('/api/admin/device/note', 'POST', { clientMac: renameMac, nickname: name });
+        showAlert(name.trim() ? `Saved nickname "${name.trim()}".` : `Cleared nickname for ${renameMac}.`);
         await refresh();
       } else if (unbindCode) {
         if (!window.confirm(`Unbind ${unbindCode} from its current device MAC? Remaining time will be kept so the customer can re-enter this code.`)) return;

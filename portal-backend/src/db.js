@@ -10,6 +10,32 @@ const INITIAL_GIFT_CODES = [
   'zKzNcufq', 'ygxfbgTu', 'HgukitMA', 'exeEUAur', 'yQNuiABc'
 ];
 
+export const DEFAULT_PLANS = [
+  { label: '5 hours', minutes: 300, pricePhp: 5 },
+  { label: '10 hours', minutes: 600, pricePhp: 10 },
+  { label: '15 hours', minutes: 900, pricePhp: 15 },
+  { label: '20 hours', minutes: 1200, pricePhp: 20 }
+];
+
+export function sanitizePlans(raw) {
+  let list = raw;
+  if (typeof raw === 'string') {
+    try { list = JSON.parse(raw); } catch { return DEFAULT_PLANS.map((p) => ({ ...p })); }
+  }
+  if (!Array.isArray(list) || !list.length) {
+    return DEFAULT_PLANS.map((p) => ({ ...p }));
+  }
+  const clean = [];
+  for (const item of list.slice(0, 8)) {
+    const minutes = Math.min(Math.max(1, Math.floor(Number(item?.minutes) || 0)), 43200);
+    const pricePhp = Math.min(Math.max(0, Math.floor(Number(item?.pricePhp) || 0)), 99999);
+    const fallbackLabel = minutes >= 60 && minutes % 60 === 0 ? `${minutes / 60} hours` : `${minutes} mins`;
+    const label = String(item?.label || '').trim().slice(0, 30) || fallbackLabel;
+    clean.push({ label, minutes, pricePhp });
+  }
+  return clean.length ? clean : DEFAULT_PLANS.map((p) => ({ ...p }));
+}
+
 const DEMO_VOUCHERS = [
   { code: 'DEMO5H', duration: 5 * 3600, price: 5, note: '5 Hours (Demo)' },
   { code: 'DEMO10H', duration: 10 * 3600, price: 10, note: '10 Hours (Demo)' },
@@ -57,12 +83,23 @@ export function initDatabase(dbPath, defaultTheme = 'christmas-newyear', { seedD
       ON vouchers(assigned_mac, status);
   `);
 
-  // Safe migration: add last_ip column for seamless http://kendra.wifi/ revisits
+  // Safe migration: add last_ip & dispensed_at columns
   const cols = db.prepare('PRAGMA table_info(vouchers)').all();
   if (!cols.some((c) => c.name === 'last_ip')) {
     db.exec('ALTER TABLE vouchers ADD COLUMN last_ip TEXT');
   }
+  if (!cols.some((c) => c.name === 'dispensed_at')) {
+    db.exec('ALTER TABLE vouchers ADD COLUMN dispensed_at INTEGER');
+  }
   db.exec('CREATE INDEX IF NOT EXISTS idx_vouchers_ip_status ON vouchers(last_ip, status);');
+
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS device_notes (
+      client_mac TEXT PRIMARY KEY,
+      nickname TEXT NOT NULL DEFAULT '',
+      updated_at INTEGER NOT NULL
+    );
+  `);
 
   db.exec(`
 
@@ -100,6 +137,10 @@ export function initDatabase(dbPath, defaultTheme = 'christmas-newyear', { seedD
   setDefault.run('gift_label', 'Free 1-Hour Holiday Gift WiFi');
   setDefault.run('max_pauses_per_voucher', '0'); // 0 = unlimited pauses
   setDefault.run('max_pause_hold_days', '0');    // 0 = paused vouchers never auto-expire
+  setDefault.run('plans_json', JSON.stringify(DEFAULT_PLANS));
+  setDefault.run('banner_enabled', '0');
+  setDefault.run('banner_text', '');
+  setDefault.run('banner_tone', 'promo');
 
   const now = Date.now();
   const voucherCount = db.prepare('SELECT COUNT(*) AS n FROM vouchers').get().n;
@@ -126,13 +167,18 @@ export function getSettings(db) {
   const rows = db.prepare('SELECT key, value FROM settings').all();
   const map = {};
   for (const r of rows) map[r.key] = r.value;
+  const tone = map.banner_tone === 'info' || map.banner_tone === 'warn' ? map.banner_tone : 'promo';
   return {
     activeTheme: map.active_theme === 'normal' ? 'normal' : 'christmas-newyear',
     giftEnabled: map.gift_enabled === '1',
     giftValidUntil: map.gift_valid_until || '2027-01-03',
     giftLabel: map.gift_label || 'Free Holiday Gift WiFi',
     maxPausesPerVoucher: Number(map.max_pauses_per_voucher || 0),
-    maxPauseHoldDays: Number(map.max_pause_hold_days || 0)
+    maxPauseHoldDays: Number(map.max_pause_hold_days || 0),
+    plans: sanitizePlans(map.plans_json),
+    bannerEnabled: map.banner_enabled === '1',
+    bannerText: map.banner_text || '',
+    bannerTone: tone
   };
 }
 

@@ -32,9 +32,9 @@ const env = (key, fallback = '') => {
   return fallback;
 };
 
-export function normalizeAdminPath(raw) {
+export function normalizeRoutePath(raw, fallback = '/admin') {
   let clean = String(raw || '').trim().replace(/\\+/g, '/').replace(/\/+/g, '/');
-  if (!clean) return '/admin';
+  if (!clean) return fallback;
   if (!clean.startsWith('/')) clean = '/' + clean;
   clean = clean.replace(/\/+$/, '');
   if (
@@ -48,9 +48,17 @@ export function normalizeAdminPath(raw) {
     clean.startsWith('/assets') ||
     !/^\/[A-Za-z0-9/_-]+$/.test(clean)
   ) {
-    return '/admin';
+    return fallback;
   }
   return clean;
+}
+
+export function normalizeAdminPath(raw) {
+  return normalizeRoutePath(raw, '/admin');
+}
+
+export function normalizeCounterPath(raw) {
+  return normalizeRoutePath(raw, '/counter');
 }
 
 export const config = {
@@ -58,6 +66,8 @@ export const config = {
   host: env('HOST', '0.0.0.0'),
   adminPath: normalizeAdminPath(env('ADMIN_PATH', '/admin')),
   adminPassword: env('ADMIN_PASSWORD', 'kendra2026'),
+  counterPath: normalizeCounterPath(env('COUNTER_PATH', '/counter')),
+  counterPin: env('COUNTER_PIN', ''),
   defaultTheme: env('DEFAULT_THEME', 'christmas-newyear'),
   dbPath: env('DB_PATH', path.join(ROOT_DIR, 'data', 'portal.db')),
   omadaMode: env('OMADA_MODE', 'demo').toLowerCase(),

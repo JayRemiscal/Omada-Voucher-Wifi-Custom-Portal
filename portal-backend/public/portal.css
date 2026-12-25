@@ -289,6 +289,32 @@ html[data-theme="normal"] .greeting-sub { display: none; }
   border-color: #edd08c;
 }
 
+/* === LIVE ANNOUNCEMENT BANNER === */
+.portal-banner {
+  padding: 10px 14px;
+  border-radius: 12px;
+  margin-bottom: 14px;
+  font-size: 13.5px;
+  font-weight: 650;
+  line-height: 1.38;
+  text-align: center;
+}
+.portal-banner.promo {
+  color: #78350f;
+  background: linear-gradient(180deg, #fef9c3 0%, #fef3c7 100%);
+  border: 1px solid #f59e0b;
+}
+.portal-banner.info {
+  color: #0f4c54;
+  background: #e6f7f5;
+  border: 1px solid #5eead4;
+}
+.portal-banner.warn {
+  color: #991b1b;
+  background: #fee2e2;
+  border: 1px solid #fca5a5;
+}
+
 #input-voucher { position: relative; }
 #input-voucher .icon {
   position: absolute;
@@ -452,6 +478,26 @@ button { background: none; border: 0; padding: 0; color: inherit; }
 }
 .paused-banner .icon { width: 18px; height: 18px; color: #d97706; }
 
+.low-time-alert {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  width: 100%;
+  margin-top: 12px;
+  padding: 9px 12px;
+  border-radius: 11px;
+  background: #fff7ed;
+  border: 1.5px solid #fb923c;
+  color: #9a3412;
+  font-size: 12.5px;
+  line-height: 1.35;
+  cursor: pointer;
+  transition: background .15s;
+}
+.low-time-alert:hover { background: #ffedd5; }
+.low-time-alert .icon { width: 17px; height: 17px; color: #ea580c; flex: none; }
+
 .session-meta {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
@@ -549,14 +595,15 @@ button { background: none; border: 0; padding: 0; color: inherit; }
 
 .rates dl {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(auto-fit, minmax(84px, 1fr));
+  row-gap: 12px;
   border-radius: 13px;
   background: var(--rates-bg);
   border: 1px solid var(--rates-border);
   margin: 0;
-  padding: 14px 0;
+  padding: 14px 4px;
 }
-.rates dl div { display: flex; flex-direction: column-reverse; gap: 4px; }
+.rates dl div { display: flex; flex-direction: column-reverse; gap: 4px; padding: 0 4px; }
 .rates dl div + div { border-left: 1px solid var(--rates-div); }
 .rates dd { font-size: 22px; font-weight: 750; letter-spacing: -.6px; line-height: 1.1; color: var(--accent-deep); margin: 0; }
 .rates dt { font-weight: 500; font-size: 13px; color: var(--muted); }

@@ -972,6 +972,266 @@ export class PauseEngine {
     return created;
   }
 
+  /**
+   * Counter Quick-Sell: grab 1 undispensed unused voucher matching the plan (so two customers
+   * standing in line never receive the same code), or auto-generate 1 fresh code on the spot.
+   */
+  quickSellVoucher({ minutes = 300, pricePhp = 5, label = '', codeFormat = 'alphanumeric', codeLength, prefix = '' }) {
+    const mins = Math.min(Math.max(1, Math.floor(Number(minutes) || 60)), 43200);
+    const durationSeconds = mins * 60;
+    const price = Math.max(0, Math.floor(Number(pricePhp) || 0));
+    const noteText = String(label || '').trim() || `${mins >= 60 && mins % 60 === 0 ? `${mins / 60} hours` : `${mins} mins`} (₱${price})`;
+    const now = Date.now();
+
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const existing = this.db
+        .prepare(`
+          SELECT code, duration_seconds, price_php, note
+          FROM vouchers
+          WHERE status = 'unused' AND is_gift = 0 AND assigned_mac IS NULL AND dispensed_at IS NULL
+            AND duration_seconds = ? AND price_php = ?
+          ORDER BY created_at ASC, code ASC
+          LIMIT 1
+        `)
+        .get(durationSeconds, price);
+
+      if (existing) {
+        this.db.prepare('UPDATE vouchers SET dispensed_at = ? WHERE code = ?').run(now, existing.code);
+        this.db.exec('COMMIT');
+        return {
+          reusedStock: true,
+          voucher: {
+            code: existing.code,
+            durationSeconds: existing.duration_seconds,
+            pricePhp: existing.price_php,
+            note: existing.note || noteText,
+            isGift: false
+          }
+        };
+      }
+      this.db.exec('ROLLBACK');
+    } catch (err) {
+      try { this.db.exec('ROLLBACK'); } catch {}
+      throw err;
+    }
+
+    // No undispensed stock left for this plan -> generate 1 fresh code and mark it dispensed
+    const [fresh] = this.generateVouchers({
+      count: 1,
+      durationMinutes: mins,
+      pricePhp: price,
+      note: noteText,
+      isGift: false,
+      prefix,
+      codeFormat,
+      codeLength
+    });
+    this.db.prepare('UPDATE vouchers SET dispensed_at = ? WHERE code = ?').run(now, fresh.code);
+    return {
+      reusedStock: false,
+      voucher: { ...fresh, note: noteText }
+    };
+  }
+
+  /**
+   * Standalone Counter QR Dispenser: strictly pulls 1 unused admin-generated voucher
+   * matching the selected plan (price & duration), marking it dispensed so two customers
+   * never receive the same QR. Never auto-creates vouchers without admin approval.
+   */
+  counterDispenseVoucher({ minutes, pricePhp }) {
+    const mins = Math.min(Math.max(1, Math.floor(Number(minutes) || 0)), 43200);
+    const durationSeconds = mins * 60;
+    const price = Math.max(0, Math.floor(Number(pricePhp) || 0));
+    const now = Date.now();
+
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const row = this.db
+        .prepare(`
+          SELECT code, duration_seconds, price_php, note
+          FROM vouchers
+          WHERE status = 'unused' AND is_gift = 0 AND assigned_mac IS NULL AND dispensed_at IS NULL
+            AND duration_seconds = ? AND price_php = ?
+          ORDER BY created_at ASC, code ASC
+          LIMIT 1
+        `)
+        .get(durationSeconds, price);
+
+      if (!row) {
+        this.db.exec('ROLLBACK');
+        throw Object.assign(
+          new Error(`No unused ₱${price} vouchers left in stock. Generate more in the Admin Dashboard first.`),
+          { statusCode: 404 }
+        );
+      }
+
+      this.db.prepare('UPDATE vouchers SET dispensed_at = ? WHERE code = ?').run(now, row.code);
+      this.db.exec('COMMIT');
+
+      return {
+        code: row.code,
+        durationSeconds: row.duration_seconds,
+        pricePhp: row.price_php,
+        note: row.note || '',
+        dispensedAt: now
+      };
+    } catch (err) {
+      try { this.db.exec('ROLLBACK'); } catch {}
+      throw err;
+    }
+  }
+
+  /**
+   * Return an unused dispensed voucher back to available counter stock (e.g. if customer cancelled).
+   */
+  counterReleaseVoucher(rawCode) {
+    const code = String(rawCode || '').trim();
+    if (!code) throw Object.assign(new Error('Voucher code is required.'), { statusCode: 400 });
+    const row = this.db.prepare('SELECT code, status, assigned_mac, dispensed_at FROM vouchers WHERE code = ?').get(code);
+    if (!row) throw Object.assign(new Error('Voucher not found.'), { statusCode: 404 });
+    if (row.status !== 'unused' || row.assigned_mac) {
+      throw Object.assign(new Error('Customer already used this voucher — it cannot be returned to stock.'), { statusCode: 409 });
+    }
+    this.db.prepare('UPDATE vouchers SET dispensed_at = NULL WHERE code = ? AND status = \'unused\'').run(row.code);
+    return { ok: true, code: row.code, message: `Returned ${row.code} back to available stock.` };
+  }
+
+  /**
+   * Read stock counts per plan + any currently dispensed-but-unused pending QR codes.
+   */
+  counterGetOverview(plans) {
+    this.expireStaleSessions();
+    const list = Array.isArray(plans) ? plans : [];
+    const countStmt = this.db.prepare(`
+      SELECT COUNT(*) AS n
+      FROM vouchers
+      WHERE status = 'unused' AND is_gift = 0 AND assigned_mac IS NULL AND dispensed_at IS NULL
+        AND duration_seconds = ? AND price_php = ?
+    `);
+
+    const planStock = list.map((p) => {
+      const secs = Math.floor(Number(p.minutes) || 0) * 60;
+      const price = Math.floor(Number(p.pricePhp) || 0);
+      const available = countStmt.get(secs, price).n;
+      return {
+        label: p.label,
+        minutes: p.minutes,
+        pricePhp: price,
+        available
+      };
+    });
+
+    const pending = this.db
+      .prepare(`
+        SELECT code, duration_seconds, price_php, note, dispensed_at
+        FROM vouchers
+        WHERE status = 'unused' AND is_gift = 0 AND assigned_mac IS NULL AND dispensed_at IS NOT NULL
+        ORDER BY dispensed_at DESC
+        LIMIT 20
+      `)
+      .all()
+      .map((r) => ({
+        code: r.code,
+        durationSeconds: r.duration_seconds,
+        pricePhp: r.price_php,
+        note: r.note || '',
+        dispensedAt: r.dispensed_at
+      }));
+
+    return { planStock, pending };
+  }
+
+  /**
+   * Poll live activation status of a displayed QR voucher so the Counter screen
+   * automatically celebrates as soon as the customer scans & connects.
+   */
+  counterGetVoucherStatus(rawCode) {
+    const code = String(rawCode || '').trim();
+    if (!code) throw Object.assign(new Error('Voucher code is required.'), { statusCode: 400 });
+    const row = this.db
+      .prepare('SELECT code, status, assigned_mac, activated_at, dispensed_at FROM vouchers WHERE code = ?')
+      .get(code);
+    if (!row) throw Object.assign(new Error('Voucher not found.'), { statusCode: 404 });
+    return {
+      code: row.code,
+      status: row.status,
+      claimed: row.status !== 'unused' || Boolean(row.assigned_mac),
+      activatedAt: row.activated_at || null,
+      dispensedAt: row.dispensed_at || null
+    };
+  }
+
+  /**
+   * 1-click admin bonus/extend time on an active or paused session (syncs immediately to Omada).
+   */
+  async adminExtendSession(code, addMinutes) {
+    const mins = Math.min(Math.max(1, Math.floor(Number(addMinutes) || 0)), 1440);
+    const voucher = this.db.prepare('SELECT * FROM vouchers WHERE code = ?').get(code);
+    if (!voucher) throw Object.assign(new Error('Voucher not found.'), { statusCode: 404 });
+    if (voucher.status !== 'active' && voucher.status !== 'paused') {
+      throw Object.assign(new Error('Only active or paused sessions can be extended.'), { statusCode: 409 });
+    }
+
+    const now = Date.now();
+    const addedSeconds = mins * 60;
+    const addedMs = addedSeconds * 1000;
+    let newExpiresAt;
+    let newRemainingSeconds;
+    let omadaRes = null;
+
+    if (voucher.status === 'active') {
+      newExpiresAt = Math.max(now, voucher.expires_at || now) + addedMs;
+      newRemainingSeconds = Math.max(1, Math.ceil((newExpiresAt - now) / 1000));
+      const omadaCtx = this.mergeStoredContext(voucher, { clientMac: voucher.assigned_mac });
+      omadaRes = await this.omada.authorizeClient(omadaCtx, newRemainingSeconds);
+    } else {
+      newRemainingSeconds = Math.max(0, Number(voucher.remaining_seconds || 0)) + addedSeconds;
+      newExpiresAt = (voucher.expires_at || (now + (voucher.remaining_seconds || 0) * 1000)) + addedMs;
+    }
+
+    this.db.prepare(`
+      UPDATE vouchers
+      SET expires_at = ?,
+          remaining_seconds = ?,
+          duration_seconds = duration_seconds + ?
+      WHERE code = ? AND status IN ('active', 'paused')
+    `).run(newExpiresAt, newRemainingSeconds, addedSeconds, voucher.code);
+
+    this.db.prepare(`
+      INSERT INTO pause_logs (voucher_code, client_mac, action, paused_duration_seconds, added_seconds, remaining_seconds, new_expires_at, created_at)
+      VALUES (?, ?, 'extend', 0, ?, ?, ?, ?)
+    `).run(voucher.code, voucher.assigned_mac || 'UNKNOWN', addedSeconds, newRemainingSeconds, newExpiresAt, now);
+
+    return {
+      ok: true,
+      code: voucher.code,
+      addedSeconds,
+      remainingSeconds: newRemainingSeconds,
+      message: `Added +${formatDuration(addedSeconds)} bonus time to ${voucher.code}!`,
+      omada: omadaRes
+    };
+  }
+
+  /**
+   * Save or clear a friendly customer nickname for a device MAC address.
+   */
+  setDeviceNote(rawMac, rawNickname) {
+    const mac = normalizeMac(rawMac);
+    if (!mac) throw Object.assign(new Error('Invalid device MAC address.'), { statusCode: 400 });
+    const nickname = String(rawNickname || '').trim().slice(0, 40);
+    if (!nickname) {
+      this.db.prepare('DELETE FROM device_notes WHERE client_mac = ?').run(mac);
+      return { ok: true, clientMac: mac, nickname: '' };
+    }
+    this.db.prepare(`
+      INSERT INTO device_notes (client_mac, nickname, updated_at)
+      VALUES (?, ?, ?)
+      ON CONFLICT(client_mac) DO UPDATE SET nickname = excluded.nickname, updated_at = excluded.updated_at
+    `).run(mac, nickname, Date.now());
+    return { ok: true, clientMac: mac, nickname };
+  }
+
   async adminUnbindVoucher(code) {
     const voucher = this.db.prepare('SELECT * FROM vouchers WHERE code = ?').get(code);
     if (!voucher) throw Object.assign(new Error('Voucher not found.'), { statusCode: 404 });
