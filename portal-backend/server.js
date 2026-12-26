@@ -514,7 +514,18 @@ export function createPortalServer(overrides = {}) {
             redirectUrl: body.originUrl || body.redirectUrl || null
           });
         } catch (err) {
-          if (err.statusCode === 404) rateLimiter.record(failKey);
+          if (err.statusCode === 404) {
+            rateLimiter.record(failKey);
+            const afterFail = rateLimiter.check(failKey, 5, 5 * 60 * 1000, false);
+            if (!afterFail.allowed) {
+              engine.recordAlert({
+                alertType: 'code_guess_lockout',
+                voucherCode: String(body.code || '').trim().slice(0, 24),
+                clientIp: ip,
+                message: `IP ${ip} hit 5 wrong voucher guesses and was locked out for 5 minutes.`
+              });
+            }
+          }
           throw err;
         }
         return;
@@ -547,7 +558,18 @@ export function createPortalServer(overrides = {}) {
           });
           sendJson(res, 200, { ok: true, ...result });
         } catch (err) {
-          if (err.statusCode === 404) rateLimiter.record(failKey);
+          if (err.statusCode === 404) {
+            rateLimiter.record(failKey);
+            const afterFail = rateLimiter.check(failKey, 5, 5 * 60 * 1000, false);
+            if (!afterFail.allowed) {
+              engine.recordAlert({
+                alertType: 'code_guess_lockout',
+                voucherCode: String(body.code || '').trim().slice(0, 24),
+                clientIp: ip,
+                message: `IP ${ip} hit 5 wrong voucher guesses and was locked out for 5 minutes.`
+              });
+            }
+          }
           throw err;
         }
         return;
@@ -842,6 +864,21 @@ export function createPortalServer(overrides = {}) {
             ORDER BY pl.id DESC LIMIT 150
           `).all();
 
+          const alerts = db.prepare(`
+            SELECT sa.*,
+                   dn_owner.nickname AS owner_name,
+                   dn_client.nickname AS client_name
+            FROM security_alerts sa
+            LEFT JOIN device_notes dn_owner ON dn_owner.client_mac = sa.owner_mac
+            LEFT JOIN device_notes dn_client ON dn_client.client_mac = sa.client_mac
+            ORDER BY sa.acknowledged ASC, sa.id DESC
+            LIMIT 60
+          `).all();
+
+          const unreadAlertCount = db
+            .prepare('SELECT COUNT(*) AS n FROM security_alerts WHERE acknowledged = 0')
+            .get().n;
+
           // Sales & Revenue tracker (local day / 7-day / month / all-time from activated paid vouchers)
           const nowDate = new Date(now);
           const startOfToday = new Date(nowDate.getFullYear(), nowDate.getMonth(), nowDate.getDate()).getTime();
@@ -910,7 +947,9 @@ export function createPortalServer(overrides = {}) {
             sessions,
             vouchers,
             giftClaims,
-            pauseLogs
+            pauseLogs,
+            alerts,
+            unreadAlertCount
           });
           return;
         }
@@ -969,6 +1008,13 @@ export function createPortalServer(overrides = {}) {
           const body = await readJsonBody(req);
           const result = engine.setDeviceNote(body.clientMac, body.nickname);
           sendJson(res, 200, { ok: true, ...result });
+          return;
+        }
+
+        if (method === 'POST' && pathname === '/api/admin/alerts/ack') {
+          const body = await readJsonBody(req);
+          const result = engine.acknowledgeAlerts(body.id);
+          sendJson(res, 200, result);
           return;
         }
 

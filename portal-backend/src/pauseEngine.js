@@ -90,6 +90,44 @@ export class PauseEngine {
   }
 
   /**
+   * Record a security / voucher-sharing alert for the Admin dashboard (auto-pruned to latest 200).
+   */
+  recordAlert({ alertType, voucherCode = '', ownerMac = '', clientMac = '', clientIp = '', message = '' }) {
+    try {
+      const now = Date.now();
+      const cleanIp = String(clientIp || '').replace(/^::ffff:/, '').trim();
+      this.db.prepare(`
+        INSERT INTO security_alerts (alert_type, voucher_code, owner_mac, client_mac, client_ip, message, acknowledged, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, 0, ?)
+      `).run(
+        String(alertType || 'notice'),
+        String(voucherCode || ''),
+        normalizeMac(ownerMac) || String(ownerMac || ''),
+        normalizeMac(clientMac) || String(clientMac || ''),
+        cleanIp,
+        String(message || '').slice(0, 260),
+        now
+      );
+      this.db.prepare(`
+        DELETE FROM security_alerts
+        WHERE id NOT IN (SELECT id FROM security_alerts ORDER BY id DESC LIMIT 200)
+      `).run();
+    } catch {
+      // Never block portal flow if alert logging fails
+    }
+  }
+
+  acknowledgeAlerts(id = null) {
+    if (id !== null && id !== undefined && id !== '') {
+      this.db.prepare('UPDATE security_alerts SET acknowledged = 1 WHERE id = ?').run(Number(id));
+    } else {
+      this.db.prepare('UPDATE security_alerts SET acknowledged = 1 WHERE acknowledged = 0').run();
+    }
+    const unread = this.db.prepare('SELECT COUNT(*) AS n FROM security_alerts WHERE acknowledged = 0').get().n;
+    return { ok: true, unreadAlertCount: unread };
+  }
+
+  /**
    * Cache Omada redirect query params per client MAC (captured when the phone's OS
    * captive portal probe hits `/` or `/api/portal/state`) so direct browser visits
    * still know this device's exact apMac, ssidName, radioId, and Omada site key.
@@ -423,7 +461,48 @@ export class PauseEngine {
 
       // Check single-device ownership lock
       if (voucher.assigned_mac && voucher.assigned_mac !== mac) {
+        this.recordAlert({
+          alertType: voucher.is_gift ? 'double_gift_attempt' : 'voucher_share_attempt',
+          voucherCode: voucher.code,
+          ownerMac: voucher.assigned_mac,
+          clientMac: mac,
+          clientIp: ctx.clientIp || '',
+          message: voucher.is_gift
+            ? `Double gift / sharing attempt: device ${mac} tried redeeming gift ${voucher.code} reserved for ${voucher.assigned_mac}.`
+            : `Different device (${mac}) tried to redeem voucher ${voucher.code} owned by ${voucher.assigned_mac} (${voucher.status}).`
+        });
+        this.db.prepare(`
+          INSERT INTO pause_logs (voucher_code, client_mac, action, paused_duration_seconds, added_seconds, remaining_seconds, new_expires_at, created_at)
+          VALUES (?, ?, ?, 0, 0, ?, NULL, ?)
+        `).run(voucher.code, mac, voucher.is_gift ? 'double_gift' : 'share_blocked', voucher.remaining_seconds || 0, now);
         throw Object.assign(new Error('This voucher is already bound to another device.'), { statusCode: 403 });
+      }
+
+      // Enforce strict 1 free gift per device even if an unreserved gift code is typed manually
+      if (voucher.is_gift) {
+        const prevClaim = this.db
+          .prepare('SELECT voucher_code FROM gift_claims WHERE client_mac = ? AND voucher_code != ? LIMIT 1')
+          .get(mac, voucher.code);
+        const prevGiftVoucher = prevClaim
+          ? { code: prevClaim.voucher_code }
+          : this.db
+              .prepare('SELECT code FROM vouchers WHERE assigned_mac = ? AND is_gift = 1 AND code != ? LIMIT 1')
+              .get(mac, voucher.code);
+        if (prevGiftVoucher) {
+          this.recordAlert({
+            alertType: 'double_gift_attempt',
+            voucherCode: voucher.code,
+            ownerMac: mac,
+            clientMac: mac,
+            clientIp: ctx.clientIp || '',
+            message: `Double gift attempt: device ${mac} already used gift ${prevGiftVoucher.code} and tried redeeming a 2nd gift (${voucher.code}).`
+          });
+          this.db.prepare(`
+            INSERT INTO pause_logs (voucher_code, client_mac, action, paused_duration_seconds, added_seconds, remaining_seconds, new_expires_at, created_at)
+            VALUES (?, ?, 'double_gift', 0, 0, 0, NULL, ?)
+          `).run(voucher.code, mac, now);
+          throw Object.assign(new Error('Only 1 free gift voucher is allowed per device.'), { statusCode: 403 });
+        }
       }
 
       // If this MAC already owns this voucher and it's paused -> resume it (adds paused time back!)
@@ -725,11 +804,50 @@ export class PauseEngine {
         this.db.prepare(`UPDATE vouchers SET status = 'expired', remaining_seconds = 0 WHERE code = ?`).run(topup.code);
         throw Object.assign(new Error('This voucher has expired.'), { statusCode: 410 });
       }
+      if (topup.assigned_mac && topup.assigned_mac !== mac) {
+        this.recordAlert({
+          alertType: topup.is_gift ? 'double_gift_attempt' : 'voucher_share_attempt',
+          voucherCode: topup.code,
+          ownerMac: topup.assigned_mac,
+          clientMac: mac,
+          clientIp: ctx.clientIp || '',
+          message: topup.is_gift
+            ? `Double gift / sharing attempt: device ${mac} tried topping up with gift ${topup.code} reserved for ${topup.assigned_mac}.`
+            : `Different device (${mac}) tried to top-up with voucher ${topup.code} owned by ${topup.assigned_mac} (${topup.status}).`
+        });
+        this.db.prepare(`
+          INSERT INTO pause_logs (voucher_code, client_mac, action, paused_duration_seconds, added_seconds, remaining_seconds, new_expires_at, created_at)
+          VALUES (?, ?, ?, 0, 0, ?, NULL, ?)
+        `).run(topup.code, mac, topup.is_gift ? 'double_gift' : 'share_blocked', topup.remaining_seconds || 0, now);
+        throw Object.assign(new Error('This voucher is already bound to another device.'), { statusCode: 403 });
+      }
+      if (topup.is_gift) {
+        const prevClaim = this.db
+          .prepare('SELECT voucher_code FROM gift_claims WHERE client_mac = ? AND voucher_code != ? LIMIT 1')
+          .get(mac, topup.code);
+        const prevGiftVoucher = prevClaim
+          ? { code: prevClaim.voucher_code }
+          : this.db
+              .prepare('SELECT code FROM vouchers WHERE assigned_mac = ? AND is_gift = 1 AND code != ? LIMIT 1')
+              .get(mac, topup.code);
+        if (prevGiftVoucher) {
+          this.recordAlert({
+            alertType: 'double_gift_attempt',
+            voucherCode: topup.code,
+            ownerMac: mac,
+            clientMac: mac,
+            clientIp: ctx.clientIp || '',
+            message: `Double gift top-up attempt: device ${mac} already had gift ${prevGiftVoucher.code} and tried stacking a 2nd gift (${topup.code}).`
+          });
+          this.db.prepare(`
+            INSERT INTO pause_logs (voucher_code, client_mac, action, paused_duration_seconds, added_seconds, remaining_seconds, new_expires_at, created_at)
+            VALUES (?, ?, 'double_gift', 0, 0, 0, NULL, ?)
+          `).run(topup.code, mac, now);
+          throw Object.assign(new Error('Only 1 free gift voucher is allowed per device.'), { statusCode: 403 });
+        }
+      }
       if (topup.status !== 'unused') {
         throw Object.assign(new Error('This voucher has already been used.'), { statusCode: 409 });
-      }
-      if (topup.assigned_mac && topup.assigned_mac !== mac) {
-        throw Object.assign(new Error('This voucher is reserved for another device.'), { statusCode: 403 });
       }
 
       return this.withLock(`code:${topup.code}`, async () => {
@@ -856,6 +974,21 @@ export class PauseEngine {
     // Strict 1-MAC = 1-Gift check
     const existing = this.db.prepare('SELECT voucher_code, claimed_at FROM gift_claims WHERE client_mac = ?').get(mac);
     if (existing) {
+      // Flag deliberate repeat gift claim attempts (ignore accidental double-taps within 15s)
+      if (Date.now() - (existing.claimed_at || 0) > 15000) {
+        this.recordAlert({
+          alertType: 'double_gift_attempt',
+          voucherCode: existing.voucher_code,
+          ownerMac: mac,
+          clientMac: mac,
+          clientIp: ip,
+          message: `Double gift claim attempt: device ${mac} already claimed ${existing.voucher_code} and tried claiming another free gift.`
+        });
+        this.db.prepare(`
+          INSERT INTO pause_logs (voucher_code, client_mac, action, paused_duration_seconds, added_seconds, remaining_seconds, new_expires_at, created_at)
+          VALUES (?, ?, 'double_gift', 0, 0, 0, NULL, ?)
+        `).run(existing.voucher_code, mac, Date.now());
+      }
       return {
         alreadyClaimed: true,
         code: existing.voucher_code,
@@ -868,9 +1001,21 @@ export class PauseEngine {
     // In live mode, block rapid MAC-randomization repeat claims from the same LAN IP within 24 hours
     if (enforceIpCap && ip && ip !== '127.0.0.1' && ip !== '::1') {
       const recentIpClaim = this.db
-        .prepare('SELECT voucher_code FROM gift_claims WHERE client_ip = ? AND claimed_at >= ? LIMIT 1')
+        .prepare('SELECT client_mac, voucher_code FROM gift_claims WHERE client_ip = ? AND claimed_at >= ? LIMIT 1')
         .get(ip, Date.now() - 24 * 3600 * 1000);
       if (recentIpClaim) {
+        this.recordAlert({
+          alertType: 'double_gift_attempt',
+          voucherCode: recentIpClaim.voucher_code || '',
+          ownerMac: recentIpClaim.client_mac || '',
+          clientMac: mac,
+          clientIp: ip,
+          message: `Double gift attempt (same IP ${ip}): device ${mac} tried claiming a 2nd gift within 24h after ${recentIpClaim.client_mac} already claimed ${recentIpClaim.voucher_code}.`
+        });
+        this.db.prepare(`
+          INSERT INTO pause_logs (voucher_code, client_mac, action, paused_duration_seconds, added_seconds, remaining_seconds, new_expires_at, created_at)
+          VALUES (?, ?, 'double_gift', 0, 0, 0, NULL, ?)
+        `).run(recentIpClaim.voucher_code || 'GIFT', mac, Date.now());
         throw Object.assign(
           new Error('A holiday gift has already been claimed from this connection today.'),
           { statusCode: 429 }

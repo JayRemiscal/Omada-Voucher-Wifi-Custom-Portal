@@ -58,6 +58,7 @@
                 <button type="button" class="nav-tab" role="tab" aria-selected="false" data-tab="sessions">
                     Sessions &amp; Logs
                     <span class="tab-badge" id="tab-badge-sessions">0</span>
+                    <span class="tab-badge alert-badge" id="tab-badge-alerts" hidden>0</span>
                 </button>
                 <button type="button" class="nav-tab" role="tab" aria-selected="false" data-tab="vouchers">
                     Vouchers
@@ -70,6 +71,16 @@
         </nav>
 
         <main class="container">
+            <div id="security-alert-bar" class="sec-alert-bar" hidden role="alert">
+                <div class="sec-alert-copy">
+                    <strong id="sec-alert-title">⚠️ Security Alert</strong>
+                    <span id="sec-alert-preview"></span>
+                </div>
+                <div class="actions-cell">
+                    <button type="button" id="btn-view-alerts" class="btn danger small">View Alerts</button>
+                    <button type="button" id="btn-ack-all-bar" class="btn ghost small">Dismiss All</button>
+                </div>
+            </div>
             <div id="dash-alert" class="alert" hidden></div>
 
             <!-- ================= TAB 1: OVERVIEW ================= -->
@@ -172,6 +183,20 @@
                     </div>
                 </section>
 
+                <!-- SECURITY & VOUCHER-SHARING ALERTS -->
+                <section class="card" id="alerts-card">
+                    <div class="section-head">
+                        <div>
+                            <h2>Security &amp; Sharing Alerts</h2>
+                            <p class="muted small" style="margin:2px 0 0;">Triggers when a different device MAC tries using an already-bound voucher or hits a lockout.</p>
+                        </div>
+                        <button type="button" id="btn-ack-all-card" class="btn ghost small" hidden>Mark All Read</button>
+                    </div>
+                    <div id="alerts-list" class="alerts-list">
+                        <p class="muted small" style="margin:0;">No sharing or security alerts — everything looks clean.</p>
+                    </div>
+                </section>
+
                 <!-- ACTIVITY LOG -->
                 <section class="card">
                     <div class="section-head">
@@ -186,6 +211,8 @@
                                 <option value="topup">Top-Up</option>
                                 <option value="extend">Extend</option>
                                 <option value="unbind">Unbind</option>
+                                <option value="share_blocked">Share Blocked</option>
+                                <option value="double_gift">Double Gift</option>
                                 <option value="expire">Expire</option>
                                 <option value="revoke">Revoke</option>
                             </select>

@@ -99,6 +99,20 @@ export function initDatabase(dbPath, defaultTheme = 'christmas-newyear', { seedD
       nickname TEXT NOT NULL DEFAULT '',
       updated_at INTEGER NOT NULL
     );
+
+    CREATE TABLE IF NOT EXISTS security_alerts (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      alert_type TEXT NOT NULL,
+      voucher_code TEXT NOT NULL DEFAULT '',
+      owner_mac TEXT NOT NULL DEFAULT '',
+      client_mac TEXT NOT NULL DEFAULT '',
+      client_ip TEXT NOT NULL DEFAULT '',
+      message TEXT NOT NULL,
+      acknowledged INTEGER NOT NULL DEFAULT 0,
+      created_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_security_alerts_ack_time
+      ON security_alerts(acknowledged, created_at DESC);
   `);
 
   db.exec(`

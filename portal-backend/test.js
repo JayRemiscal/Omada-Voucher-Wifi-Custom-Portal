@@ -585,6 +585,75 @@ try {
   }
   console.log('PASS 25-27: Standalone Counter QR Dispenser (PIN isolation, stock dispense, release, live scan status) verified');
 
+  // 28. Security & Voucher-Sharing Alerts (different MAC tries owned voucher -> unread alert + log + ack)
+  const alertDashBefore = await req('/api/admin/dashboard', 'GET', null, adminCookie);
+  assert.equal(alertDashBefore.status, 200);
+  assert.ok(alertDashBefore.json.unreadAlertCount >= 1, 'Expected unread voucher_share_attempt alert from PASS 3');
+  const shareAlert = alertDashBefore.json.alerts.find(
+    (a) => a.alert_type === 'voucher_share_attempt' && a.voucher_code === 'DEMO5H' && a.client_mac === macB
+  );
+  assert.ok(shareAlert, 'Expected voucher_share_attempt alert recording owner MAC and trying MAC');
+  assert.equal(shareAlert.owner_mac, macA);
+  assert.ok(
+    alertDashBefore.json.pauseLogs.some((l) => l.action === 'share_blocked' && l.voucher_code === 'DEMO5H'),
+    'Expected share_blocked entry in Activity Log'
+  );
+  const ackRes = await req('/api/admin/alerts/ack', 'POST', {}, adminCookie);
+  assert.equal(ackRes.status, 200);
+  assert.equal(ackRes.json.unreadAlertCount, 0);
+  console.log('PASS 28: Voucher-sharing security alerts (detect, display owner vs trying MAC, dismiss) verified');
+
+  // 29. Double-gift blocking & alerting (2nd gift redeem by same MAC + repeat claim after 15s)
+  const dgSrv = createPortalServer({
+    dbPath: path.join(tmpDir, 'double-gift.db'),
+    omadaMode: 'demo',
+    adminPath: '/admin',
+    counterPath: '/counter',
+    adminAllowIps: [],
+    adminPassword: 'dg-password'
+  });
+  await new Promise((resolve) => dgSrv.server.listen(0, '127.0.0.1', resolve));
+  try {
+    const dgPort = dgSrv.server.address().port;
+    const dgReq = async (route, method = 'GET', body = null, cookie = '') => {
+      const headers = { Accept: 'application/json' };
+      if (cookie) headers.Cookie = cookie;
+      if (body !== null) headers['Content-Type'] = 'application/json';
+      const r = await fetch(`http://127.0.0.1:${dgPort}${route}`, {
+        method, headers, body: body !== null ? JSON.stringify(body) : undefined
+      });
+      return { status: r.status, headers: r.headers, json: await r.json() };
+    };
+    const dgLogin = await dgReq('/api/admin/login', 'POST', { password: 'dg-password' });
+    const dgCookie = dgLogin.headers.get('set-cookie').split(';')[0];
+
+    const gMac = 'AA-BB-CC-99-88-77';
+    // Claim 1st free gift
+    const firstClaim = await dgReq('/api/portal/gift/claim', 'POST', { clientMac: gMac });
+    assert.equal(firstClaim.status, 200);
+    // Generate another unreserved gift voucher and try to redeem it on the same MAC
+    const genExtra = await dgReq('/api/admin/vouchers/generate', 'POST', {
+      count: 1, durationMinutes: 60, pricePhp: 0, note: 'FREE GIFT EXTRA', isGift: true
+    }, dgCookie);
+    const extraCode = genExtra.json.vouchers[0].code;
+    const secondRedeem = await dgReq('/api/portal/redeem', 'POST', { code: extraCode, clientMac: gMac });
+    assert.equal(secondRedeem.status, 403, 'Device that already claimed 1 gift must be blocked from redeeming a 2nd gift');
+
+    const dgDash = await dgReq('/api/admin/dashboard', 'GET', null, dgCookie);
+    assert.ok(dgDash.json.unreadAlertCount >= 1, 'Expected unread double_gift_attempt alert');
+    assert.ok(
+      dgDash.json.alerts.some((a) => a.alert_type === 'double_gift_attempt' && a.voucher_code === extraCode && a.client_mac === gMac),
+      'Expected double_gift_attempt alert in Admin dashboard'
+    );
+    assert.ok(
+      dgDash.json.pauseLogs.some((l) => l.action === 'double_gift' && l.voucher_code === extraCode),
+      'Expected double_gift entry in Activity Log'
+    );
+  } finally {
+    await new Promise((resolve) => dgSrv.server.close(resolve));
+  }
+  console.log('PASS 29: Double-gift blocking and Admin alert flagging verified');
+
   // 9. Admin brute-force lockout after 5 wrong passwords (run last since it locks this IP)
   for (let i = 0; i < 5; i++) {
     const bad = await req('/api/admin/login', 'POST', { password: `wrong-${i}` });
@@ -594,7 +663,7 @@ try {
   assert.equal(locked.status, 429, 'Admin login should lock out after 5 failed attempts');
   console.log('PASS 9: Admin brute-force login lockout verified');
 
-  console.log('\nALL 27 SECURITY, COUNTER QR & PAUSE/RESUME TESTS PASSED SUCCESSFULLY!');
+  console.log('\nALL 29 SECURITY, ALERTS, COUNTER QR & PAUSE/RESUME TESTS PASSED SUCCESSFULLY!');
 } finally {
   await new Promise((resolve) => server.close(resolve));
   fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });

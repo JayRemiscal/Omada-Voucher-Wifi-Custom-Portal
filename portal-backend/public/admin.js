@@ -130,11 +130,22 @@
     document.getElementById('stat-unused-gifts').textContent = data.stats.unusedGifts;
     document.getElementById('stat-paused-saved').textContent = formatDur(data.stats.totalPausedSecondsSaved);
 
-    // Tab count badges
+    // Tab count badges & Security Alert banner
     const sessBadge = document.getElementById('tab-badge-sessions');
     const vouchBadge = document.getElementById('tab-badge-vouchers');
+    const alertBadge = document.getElementById('tab-badge-alerts');
     if (sessBadge) sessBadge.textContent = String((data.stats.activeSessions || 0) + (data.stats.pausedSessions || 0));
     if (vouchBadge) vouchBadge.textContent = String(data.stats.unusedPaid || 0);
+
+    const unreadAlerts = Number(data.unreadAlertCount || 0);
+    if (alertBadge) {
+      alertBadge.hidden = unreadAlerts === 0;
+      alertBadge.textContent = `⚠ ${unreadAlerts}`;
+    }
+    document.title = unreadAlerts > 0
+      ? `(${unreadAlerts}) ⚠ Kendra WiFi Admin`
+      : 'Kendra Voucher WiFi — Admin';
+    renderAlerts(data.alerts || [], unreadAlerts);
 
     // Settings
     document.querySelectorAll('.theme-option').forEach((btn) => {
@@ -198,7 +209,8 @@
     }
     logsBody.innerHTML = list.map((l) => {
       const cls =
-        l.action === 'extend' ? 'extend'
+        (l.action === 'share_blocked' || l.action === 'double_gift') ? 'alert-danger'
+          : l.action === 'extend' ? 'extend'
           : (l.action === 'topup' || l.action === 'unbind') ? 'topup'
           : (l.action === 'resume' || l.action === 'activate') ? 'active'
           : l.action === 'pause' ? 'paused'
@@ -211,6 +223,65 @@
           <td>${l.added_seconds > 0 ? `+${formatDur(l.added_seconds)}` : '—'}</td>
           <td>${new Date(l.created_at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' })}</td>
         </tr>
+      `;
+    }).join('');
+  }
+
+  function renderAlerts(alerts, unreadCount) {
+    const bar = document.getElementById('security-alert-bar');
+    const barTitle = document.getElementById('sec-alert-title');
+    const barPreview = document.getElementById('sec-alert-preview');
+    const listEl = document.getElementById('alerts-list');
+    const ackAllCardBtn = document.getElementById('btn-ack-all-card');
+
+    if (unreadCount > 0) {
+      const latestUnread = alerts.find((a) => !a.acknowledged) || alerts[0];
+      bar.hidden = false;
+      barTitle.textContent = `⚠ ${unreadCount} Unread Security / Sharing Alert${unreadCount > 1 ? 's' : ''}`;
+      barPreview.textContent = latestUnread ? latestUnread.message : '';
+      ackAllCardBtn.hidden = false;
+    } else {
+      bar.hidden = true;
+      ackAllCardBtn.hidden = true;
+    }
+
+    if (!alerts.length) {
+      listEl.innerHTML = '<p class="muted small" style="margin:0;">No sharing or security alerts — everything looks clean.</p>';
+      return;
+    }
+
+    const activeCodes = new Set((dashData?.sessions || []).map((s) => s.code));
+    listEl.innerHTML = alerts.map((a) => {
+      const isShare = a.alert_type === 'voucher_share_attempt';
+      const isDoubleGift = a.alert_type === 'double_gift_attempt' || a.alert_type === 'gift_ip_blocked';
+      const typeLabel =
+        isShare ? 'SHARE ATTEMPT'
+          : isDoubleGift ? 'DOUBLE GIFT'
+          : a.alert_type === 'code_guess_lockout' ? 'GUESS LOCKOUT'
+          : a.alert_type.toUpperCase();
+      const ownerDisp = a.owner_name ? `${a.owner_name} (${a.owner_mac})` : a.owner_mac;
+      const clientDisp = a.client_name ? `${a.client_name} (${a.client_mac})` : a.client_mac;
+      const when = new Date(a.created_at).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', second: '2-digit' });
+      const detailLine = isShare
+        ? `Owner: ${ownerDisp || 'Unknown'} ← Tried by: ${clientDisp || 'Unknown'}${a.client_ip ? ` (${a.client_ip})` : ''}`
+        : a.message;
+      const canUnbind = isShare && a.voucher_code && activeCodes.has(a.voucher_code);
+      return `
+        <div class="alert-item ${a.acknowledged ? '' : 'unread'}">
+          <div class="alert-item-main">
+            <div class="alert-item-head">
+              <span class="pill alert-danger">${escapeHtml(typeLabel)}</span>
+              ${a.acknowledged ? '' : '<span class="pill alert-new">NEW</span>'}
+              ${a.voucher_code ? `<strong class="mono">${escapeHtml(a.voucher_code)}</strong>` : ''}
+              <small style="color:#64748b">${escapeHtml(when)}</small>
+            </div>
+            <div class="alert-item-desc">${escapeHtml(detailLine)}</div>
+          </div>
+          <div class="actions-cell">
+            ${canUnbind ? `<button type="button" class="btn ghost small" data-unbind-code="${escapeHtml(a.voucher_code)}" title="Unbind if this was the same customer with a rotated MAC">Unbind</button>` : ''}
+            ${a.acknowledged ? '' : `<button type="button" class="btn ghost small" data-ack-alert="${a.id}">Dismiss</button>`}
+          </div>
+        </div>
       `;
     }).join('');
   }
@@ -779,8 +850,12 @@
     const unbindCode = e.target.getAttribute('data-unbind-code');
     const revokeCode = e.target.getAttribute('data-revoke-code');
     const deleteCode = e.target.getAttribute('data-delete-code');
+    const ackAlertId = e.target.getAttribute('data-ack-alert');
     try {
-      if (pauseMac) {
+      if (ackAlertId) {
+        await api('/api/admin/alerts/ack', 'POST', { id: Number(ackAlertId) });
+        await refresh();
+      } else if (pauseMac) {
         const r = await api('/api/admin/session/pause', 'POST', { clientMac: pauseMac });
         showAlert(r.message);
         await refresh();
@@ -842,6 +917,23 @@
   document.querySelectorAll('[data-jump-tab]').forEach((el) => {
     el.addEventListener('click', () => activateTab(el.dataset.jumpTab));
   });
+
+  document.getElementById('btn-view-alerts').addEventListener('click', () => {
+    activateTab('sessions');
+    const card = document.getElementById('alerts-card');
+    if (card) card.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  });
+  const ackAllHandler = async () => {
+    try {
+      await api('/api/admin/alerts/ack', 'POST', {});
+      showAlert('Marked all security alerts as read.');
+      await refresh();
+    } catch (err) {
+      showAlert(err.message, true);
+    }
+  };
+  document.getElementById('btn-ack-all-bar').addEventListener('click', ackAllHandler);
+  document.getElementById('btn-ack-all-card').addEventListener('click', ackAllHandler);
 
   try {
     const hashTab = (window.location.hash || '').replace(/^#/, '');
