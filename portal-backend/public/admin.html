@@ -50,302 +50,137 @@
             </div>
         </header>
 
+        <nav class="subnav" aria-label="Admin sections">
+            <div class="subnav-inner" role="tablist">
+                <button type="button" class="nav-tab active" role="tab" aria-selected="true" data-tab="overview">
+                    Overview
+                </button>
+                <button type="button" class="nav-tab" role="tab" aria-selected="false" data-tab="sessions">
+                    Sessions &amp; Logs
+                    <span class="tab-badge" id="tab-badge-sessions">0</span>
+                </button>
+                <button type="button" class="nav-tab" role="tab" aria-selected="false" data-tab="vouchers">
+                    Vouchers
+                    <span class="tab-badge" id="tab-badge-vouchers">0</span>
+                </button>
+                <button type="button" class="nav-tab" role="tab" aria-selected="false" data-tab="settings">
+                    Settings &amp; Plans
+                </button>
+            </div>
+        </nav>
+
         <main class="container">
             <div id="dash-alert" class="alert" hidden></div>
 
-            <!-- SALES & REVENUE -->
-            <section class="card sales-card">
-                <div class="section-head">
-                    <h2>Sales &amp; Earnings</h2>
-                    <span class="backup-pill" id="backup-status-text">Backup: checking…</span>
-                </div>
-                <div class="sales-grid">
-                    <div class="sales-tile">
-                        <span class="stat-label">Today</span>
-                        <strong class="sales-amount" id="sales-today">&#8369;0</strong>
-                        <span class="sales-sub" id="sales-today-count">0 vouchers</span>
+            <!-- ================= TAB 1: OVERVIEW ================= -->
+            <div class="tab-panel" data-tab-panel="overview">
+                <!-- SALES & REVENUE -->
+                <section class="card sales-card">
+                    <div class="section-head">
+                        <h2>Sales &amp; Earnings</h2>
+                        <span class="backup-pill" id="backup-status-text">Backup: checking…</span>
                     </div>
-                    <div class="sales-tile">
-                        <span class="stat-label">Last 7 Days</span>
-                        <strong class="sales-amount" id="sales-week">&#8369;0</strong>
-                        <span class="sales-sub" id="sales-week-count">0 vouchers</span>
-                    </div>
-                    <div class="sales-tile">
-                        <span class="stat-label">This Month</span>
-                        <strong class="sales-amount" id="sales-month">&#8369;0</strong>
-                        <span class="sales-sub" id="sales-month-count">0 vouchers</span>
-                    </div>
-                    <div class="sales-tile">
-                        <span class="stat-label">All-Time Total</span>
-                        <strong class="sales-amount teal" id="sales-all">&#8369;0</strong>
-                        <span class="sales-sub" id="sales-all-count">0 vouchers</span>
-                    </div>
-                </div>
-                <div class="plan-strip" id="sales-by-plan"></div>
-            </section>
-
-            <!-- QUICK-SELL COUNTER MODE -->
-            <section class="card quicksell-card">
-                <div class="section-head">
-                    <div>
-                        <h2>Quick-Sell Counter</h2>
-                        <p class="muted small" style="margin:2px 0 0;">Tap a plan to instantly display 1 code + scannable QR for a paying customer.</p>
-                    </div>
-                </div>
-                <div class="quicksell-grid" id="quicksell-grid"></div>
-            </section>
-
-            <!-- OPERATIONAL STATS -->
-            <section class="stats-grid">
-                <div class="stat-card">
-                    <span class="stat-label">Active Sessions</span>
-                    <strong class="stat-num green" id="stat-active">0</strong>
-                </div>
-                <div class="stat-card">
-                    <span class="stat-label">Paused Sessions</span>
-                    <strong class="stat-num amber" id="stat-paused">0</strong>
-                </div>
-                <div class="stat-card">
-                    <span class="stat-label">Unused Paid Vouchers</span>
-                    <strong class="stat-num" id="stat-unused-paid">0</strong>
-                </div>
-                <div class="stat-card">
-                    <span class="stat-label">Free Gifts Remaining</span>
-                    <strong class="stat-num" id="stat-unused-gifts">0</strong>
-                </div>
-                <div class="stat-card">
-                    <span class="stat-label">Total Paused Time Saved</span>
-                    <strong class="stat-num teal" id="stat-paused-saved">0s</strong>
-                </div>
-            </section>
-
-            <div class="two-col">
-                <!-- THEME & SETTINGS -->
-                <section class="card">
-                    <h2>Portal Theme &amp; Pause Settings</h2>
-                    <div class="theme-picker">
-                        <button type="button" class="theme-option" data-theme="christmas-newyear">
-                            <strong>Christmas &times; New Year (2027)</strong>
-                            <span>Snowy village + fireworks + floating gift</span>
-                        </button>
-                        <button type="button" class="theme-option" data-theme="normal">
-                            <strong>Normal (Everyday)</strong>
-                            <span>Sunlit tropical Bahay Ni Kendra theme</span>
-                        </button>
-                    </div>
-                    <p class="preview-links">
-                        Quick preview:
-                        <a href="/?theme=christmas-newyear" target="_blank">Holiday ↗</a>
-                        &middot;
-                        <a href="/?theme=normal" target="_blank">Normal ↗</a>
-                    </p>
-
-                    <form id="settings-form" class="stack">
-                        <label class="toggle-row">
-                            <input type="checkbox" id="set-gift-enabled">
-                            <span>Show Floating Holiday Gift (1 gift per device MAC)</span>
-                        </label>
-                        <div class="row-3">
-                            <label class="field">
-                                <span>Gift Valid Until</span>
-                                <input type="date" id="set-gift-until">
-                            </label>
-                            <label class="field">
-                                <span>Max Pauses (0 = ∞)</span>
-                                <input type="number" id="set-max-pauses" min="0" max="99" value="0">
-                            </label>
-                            <label class="field">
-                                <span>Pause Hold Days (0 = ∞)</span>
-                                <input type="number" id="set-pause-hold-days" min="0" max="365" value="0">
-                            </label>
+                    <div class="sales-grid">
+                        <div class="sales-tile">
+                            <span class="stat-label">Today</span>
+                            <strong class="sales-amount" id="sales-today">&#8369;0</strong>
+                            <span class="sales-sub" id="sales-today-count">0 vouchers</span>
                         </div>
-                        <label class="field">
-                            <span>Gift Label Text</span>
-                            <input type="text" id="set-gift-label" maxlength="80">
-                        </label>
-                        <hr class="divider">
-                        <label class="toggle-row">
-                            <input type="checkbox" id="set-banner-enabled">
-                            <span>Show Live Announcement Banner on Portal</span>
-                        </label>
-                        <div class="row-banner">
-                            <label class="field">
-                                <span>Style</span>
-                                <select id="set-banner-tone">
-                                    <option value="promo">Promo (Gold)</option>
-                                    <option value="info">Info (Teal)</option>
-                                    <option value="warn">Notice (Red)</option>
-                                </select>
-                            </label>
-                            <label class="field">
-                                <span>Banner Message</span>
-                                <input type="text" id="set-banner-text" maxlength="160" placeholder="e.g. Promo: ₱20 = 24 hours today!">
-                            </label>
+                        <div class="sales-tile">
+                            <span class="stat-label">Last 7 Days</span>
+                            <strong class="sales-amount" id="sales-week">&#8369;0</strong>
+                            <span class="sales-sub" id="sales-week-count">0 vouchers</span>
                         </div>
-                        <button type="submit" class="btn primary">Save Settings</button>
-                    </form>
+                        <div class="sales-tile">
+                            <span class="stat-label">This Month</span>
+                            <strong class="sales-amount" id="sales-month">&#8369;0</strong>
+                            <span class="sales-sub" id="sales-month-count">0 vouchers</span>
+                        </div>
+                        <div class="sales-tile">
+                            <span class="stat-label">All-Time Total</span>
+                            <strong class="sales-amount teal" id="sales-all">&#8369;0</strong>
+                            <span class="sales-sub" id="sales-all-count">0 vouchers</span>
+                        </div>
+                    </div>
+                    <div class="plan-strip" id="sales-by-plan"></div>
                 </section>
 
-                <!-- VOUCHER GENERATOR -->
-                <section class="card">
-                    <h2>Generate &amp; Print Vouchers</h2>
-                    <div class="preset-row" id="gen-presets">
-                        <button type="button" class="chip" data-mins="300" data-price="5" data-note="5 hours (₱5)" data-gift="0">5h · ₱5</button>
-                        <button type="button" class="chip" data-mins="600" data-price="10" data-note="10 hours (₱10)" data-gift="0">10h · ₱10</button>
-                        <button type="button" class="chip" data-mins="900" data-price="15" data-note="15 hours (₱15)" data-gift="0">15h · ₱15</button>
-                        <button type="button" class="chip" data-mins="1200" data-price="20" data-note="20 hours (₱20)" data-gift="0">20h · ₱20</button>
-                        <button type="button" class="chip gift" data-mins="60" data-price="0" data-note="FREE HOLIDAY GIFT (1 hr)" data-gift="1">1h · Free Gift</button>
+                <!-- QUICK-SELL COUNTER MODE -->
+                <section class="card quicksell-card">
+                    <div class="section-head">
+                        <div>
+                            <h2>Quick-Sell Counter</h2>
+                            <p class="muted small" style="margin:2px 0 0;">Tap a plan to instantly display 1 code + scannable QR for a paying customer.</p>
+                        </div>
                     </div>
-                    <form id="gen-form" class="stack">
-                        <div class="row-3">
-                            <label class="field">
-                                <span>Quantity</span>
-                                <input type="number" id="gen-count" min="1" max="100" value="10" required>
-                            </label>
-                            <label class="field">
-                                <span>Minutes</span>
-                                <input type="number" id="gen-mins" min="1" max="43200" value="300" required>
-                            </label>
-                            <label class="field">
-                                <span>Price (₱)</span>
-                                <input type="number" id="gen-price" min="0" max="9999" value="5" required>
-                            </label>
-                        </div>
-                        <div class="row-2">
-                            <label class="field">
-                                <span>Code Format</span>
-                                <select id="gen-format">
-                                    <option value="alphanumeric">Letters &amp; Numbers (X7F9K2M4)</option>
-                                    <option value="numbers">Numbers Only (48291735)</option>
-                                    <option value="words">Easy Word + Numbers (MANGO482)</option>
-                                    <option value="word-only">Two Easy Words (BLUESTAR)</option>
-                                    <option value="letters">Letters Only (KRMXTWNP)</option>
-                                </select>
-                            </label>
-                            <label class="field">
-                                <span>Random Length</span>
-                                <select id="gen-length">
-                                    <option value="6">6 characters</option>
-                                    <option value="8" selected>8 characters</option>
-                                    <option value="10">10 characters</option>
-                                </select>
-                            </label>
-                        </div>
-                        <div class="row-2">
-                            <label class="field">
-                                <span>Label / Note</span>
-                                <input type="text" id="gen-note" value="5 hours (₱5)">
-                            </label>
-                            <label class="field">
-                                <span>Prefix (optional)</span>
-                                <input type="text" id="gen-prefix" maxlength="8" placeholder="e.g. K5 or WIFI">
-                            </label>
-                        </div>
-                        <p class="format-preview" id="gen-preview">Sample code: <code>X7F9K2M4</code></p>
-                        <label class="toggle-row">
-                            <input type="checkbox" id="gen-is-gift">
-                            <span>Add to Floating Gift Pool (1 per MAC)</span>
-                        </label>
-                        <button type="submit" class="btn primary">Generate Voucher Codes</button>
-                    </form>
+                    <div class="quicksell-grid" id="quicksell-grid"></div>
+                </section>
 
-                    <div id="generated-box" class="generated-box" hidden>
-                        <div class="gen-head">
-                            <strong id="generated-title">New Codes</strong>
-                            <div class="actions-cell">
-                                <button type="button" id="btn-copy-generated" class="btn ghost small">Copy All</button>
-                                <button type="button" id="btn-print-generated" class="btn primary small">Print Tickets</button>
-                            </div>
-                        </div>
-                        <pre id="generated-codes"></pre>
+                <!-- OPERATIONAL STATS -->
+                <section class="stats-grid">
+                    <button type="button" class="stat-card stat-link" data-jump-tab="sessions">
+                        <span class="stat-label">Active Sessions</span>
+                        <strong class="stat-num green" id="stat-active">0</strong>
+                    </button>
+                    <button type="button" class="stat-card stat-link" data-jump-tab="sessions">
+                        <span class="stat-label">Paused Sessions</span>
+                        <strong class="stat-num amber" id="stat-paused">0</strong>
+                    </button>
+                    <button type="button" class="stat-card stat-link" data-jump-tab="vouchers">
+                        <span class="stat-label">Unused Paid Vouchers</span>
+                        <strong class="stat-num" id="stat-unused-paid">0</strong>
+                    </button>
+                    <button type="button" class="stat-card stat-link" data-jump-tab="vouchers">
+                        <span class="stat-label">Free Gifts Remaining</span>
+                        <strong class="stat-num" id="stat-unused-gifts">0</strong>
+                    </button>
+                    <div class="stat-card">
+                        <span class="stat-label">Total Paused Time Saved</span>
+                        <strong class="stat-num teal" id="stat-paused-saved">0s</strong>
                     </div>
                 </section>
             </div>
 
-            <!-- LIVE SESSIONS -->
-            <section class="card">
-                <div class="section-head">
-                    <h2>Live &amp; Paused Sessions</h2>
-                    <div class="actions-cell">
-                        <input type="search" id="session-search" class="search-input" placeholder="Search name, MAC, code…">
-                        <button type="button" id="btn-refresh" class="btn ghost small">Refresh</button>
-                    </div>
-                </div>
-                <div class="table-wrap">
-                    <table>
-                        <thead>
-                            <tr>
-                                <th>Voucher</th>
-                                <th>Customer / MAC</th>
-                                <th>Status</th>
-                                <th>Remaining</th>
-                                <th>Paused For</th>
-                                <th>Added Back</th>
-                                <th>Actions</th>
-                            </tr>
-                        </thead>
-                        <tbody id="sessions-body">
-                            <tr><td colspan="7" class="empty">No active or paused sessions yet.</td></tr>
-                        </tbody>
-                    </table>
-                </div>
-            </section>
-
-            <!-- EDITABLE VOUCHER RATES / PLANS -->
-            <section class="card">
-                <div class="section-head">
-                    <div>
-                        <h2>Voucher Rates &amp; Plans</h2>
-                        <p class="muted small" style="margin:2px 0 0;">Automatically updates Customer Portal rates, Quick-Sell buttons, presets, and QR Poster.</p>
-                    </div>
-                    <div class="actions-cell">
-                        <button type="button" id="btn-add-plan" class="btn ghost small">+ Add Plan</button>
-                        <button type="button" id="btn-save-plans" class="btn primary small">Save Plans</button>
-                    </div>
-                </div>
-                <div id="plans-editor-list" class="plans-editor"></div>
-            </section>
-
-            <!-- VOUCHERS & PAUSE LOGS -->
-            <div class="two-col">
+            <!-- ================= TAB 2: SESSIONS & LOGS ================= -->
+            <div class="tab-panel" data-tab-panel="sessions" hidden>
+                <!-- LIVE SESSIONS -->
                 <section class="card">
                     <div class="section-head">
-                        <h2>Recent Vouchers</h2>
+                        <h2>Live &amp; Paused Sessions</h2>
                         <div class="actions-cell">
-                            <input type="search" id="voucher-search" class="search-input" placeholder="Search code, name…">
-                            <button type="button" id="btn-print-unused" class="btn ghost small">Print Unused</button>
-                            <select id="voucher-filter" class="filter-select">
-                                <option value="all">All</option>
-                                <option value="unused">Unused</option>
-                                <option value="active">Active</option>
-                                <option value="paused">Paused</option>
-                                <option value="gift">Gift Pool</option>
-                            </select>
+                            <input type="search" id="session-search" class="search-input" placeholder="Search name, MAC, code…">
+                            <button type="button" id="btn-refresh" class="btn ghost small">Refresh</button>
                         </div>
                     </div>
                     <div class="table-wrap">
                         <table>
                             <thead>
                                 <tr>
-                                    <th>Code</th>
-                                    <th>Plan</th>
+                                    <th>Voucher</th>
+                                    <th>Customer / MAC</th>
                                     <th>Status</th>
-                                    <th>Action</th>
+                                    <th>Remaining</th>
+                                    <th>Paused For</th>
+                                    <th>Added Back</th>
+                                    <th>Actions</th>
                                 </tr>
                             </thead>
-                            <tbody id="vouchers-body"></tbody>
+                            <tbody id="sessions-body">
+                                <tr><td colspan="7" class="empty">No active or paused sessions yet.</td></tr>
+                            </tbody>
                         </table>
                     </div>
                 </section>
 
+                <!-- ACTIVITY LOG -->
                 <section class="card">
-                    <h2>Activity Log (Login / Top-Up / Pause / Resume)</h2>
+                    <h2>Activity Log (Login / Top-Up / Extend / Pause / Resume)</h2>
                     <div class="table-wrap">
                         <table>
                             <thead>
                                 <tr>
                                     <th>Action</th>
-                                    <th>Code / MAC</th>
+                                    <th>Code / Customer</th>
                                     <th>Added Time</th>
                                     <th>When</th>
                                 </tr>
@@ -354,6 +189,203 @@
                         </table>
                     </div>
                 </section>
+            </div>
+
+            <!-- ================= TAB 3: VOUCHERS ================= -->
+            <div class="tab-panel" data-tab-panel="vouchers" hidden>
+                <div class="two-col">
+                    <!-- VOUCHER GENERATOR -->
+                    <section class="card">
+                        <h2>Generate &amp; Print Vouchers</h2>
+                        <div class="preset-row" id="gen-presets">
+                            <button type="button" class="chip" data-mins="300" data-price="5" data-note="5 hours (₱5)" data-gift="0">5h · ₱5</button>
+                            <button type="button" class="chip" data-mins="600" data-price="10" data-note="10 hours (₱10)" data-gift="0">10h · ₱10</button>
+                            <button type="button" class="chip" data-mins="900" data-price="15" data-note="15 hours (₱15)" data-gift="0">15h · ₱15</button>
+                            <button type="button" class="chip" data-mins="1200" data-price="20" data-note="20 hours (₱20)" data-gift="0">20h · ₱20</button>
+                            <button type="button" class="chip gift" data-mins="60" data-price="0" data-note="FREE HOLIDAY GIFT (1 hr)" data-gift="1">1h · Free Gift</button>
+                        </div>
+                        <form id="gen-form" class="stack">
+                            <div class="row-3">
+                                <label class="field">
+                                    <span>Quantity</span>
+                                    <input type="number" id="gen-count" min="1" max="100" value="10" required>
+                                </label>
+                                <label class="field">
+                                    <span>Minutes</span>
+                                    <input type="number" id="gen-mins" min="1" max="43200" value="300" required>
+                                </label>
+                                <label class="field">
+                                    <span>Price (₱)</span>
+                                    <input type="number" id="gen-price" min="0" max="9999" value="5" required>
+                                </label>
+                            </div>
+                            <div class="row-2">
+                                <label class="field">
+                                    <span>Code Format</span>
+                                    <select id="gen-format">
+                                        <option value="alphanumeric">Letters &amp; Numbers (X7F9K2M4)</option>
+                                        <option value="numbers">Numbers Only (48291735)</option>
+                                        <option value="words">Easy Word + Numbers (MANGO482)</option>
+                                        <option value="word-only">Two Easy Words (BLUESTAR)</option>
+                                        <option value="letters">Letters Only (KRMXTWNP)</option>
+                                    </select>
+                                </label>
+                                <label class="field">
+                                    <span>Random Length</span>
+                                    <select id="gen-length">
+                                        <option value="6">6 characters</option>
+                                        <option value="8" selected>8 characters</option>
+                                        <option value="10">10 characters</option>
+                                    </select>
+                                </label>
+                            </div>
+                            <div class="row-2">
+                                <label class="field">
+                                    <span>Label / Note</span>
+                                    <input type="text" id="gen-note" value="5 hours (₱5)">
+                                </label>
+                                <label class="field">
+                                    <span>Prefix (optional)</span>
+                                    <input type="text" id="gen-prefix" maxlength="8" placeholder="e.g. K5 or WIFI">
+                                </label>
+                            </div>
+                            <p class="format-preview" id="gen-preview">Sample code: <code>X7F9K2M4</code></p>
+                            <label class="toggle-row">
+                                <input type="checkbox" id="gen-is-gift">
+                                <span>Add to Floating Gift Pool (1 per MAC)</span>
+                            </label>
+                            <button type="submit" class="btn primary">Generate Voucher Codes</button>
+                        </form>
+
+                        <div id="generated-box" class="generated-box" hidden>
+                            <div class="gen-head">
+                                <strong id="generated-title">New Codes</strong>
+                                <div class="actions-cell">
+                                    <button type="button" id="btn-copy-generated" class="btn ghost small">Copy All</button>
+                                    <button type="button" id="btn-print-generated" class="btn primary small">Print Tickets</button>
+                                </div>
+                            </div>
+                            <pre id="generated-codes"></pre>
+                        </div>
+                    </section>
+
+                    <!-- RECENT VOUCHERS -->
+                    <section class="card">
+                        <div class="section-head">
+                            <h2>Recent Vouchers</h2>
+                            <div class="actions-cell">
+                                <input type="search" id="voucher-search" class="search-input" placeholder="Search code, name…">
+                                <button type="button" id="btn-print-unused" class="btn ghost small">Print Unused</button>
+                                <select id="voucher-filter" class="filter-select">
+                                    <option value="all">All</option>
+                                    <option value="unused">Unused</option>
+                                    <option value="active">Active</option>
+                                    <option value="paused">Paused</option>
+                                    <option value="gift">Gift Pool</option>
+                                </select>
+                            </div>
+                        </div>
+                        <div class="table-wrap">
+                            <table>
+                                <thead>
+                                    <tr>
+                                        <th>Code</th>
+                                        <th>Plan</th>
+                                        <th>Status</th>
+                                        <th>Action</th>
+                                    </tr>
+                                </thead>
+                                <tbody id="vouchers-body"></tbody>
+                            </table>
+                        </div>
+                    </section>
+                </div>
+            </div>
+
+            <!-- ================= TAB 4: SETTINGS & PLANS ================= -->
+            <div class="tab-panel" data-tab-panel="settings" hidden>
+                <div class="two-col">
+                    <!-- THEME, PAUSE SETTINGS & BANNER -->
+                    <section class="card">
+                        <h2>Portal Theme &amp; Pause Settings</h2>
+                        <div class="theme-picker">
+                            <button type="button" class="theme-option" data-theme="christmas-newyear">
+                                <strong>Christmas &times; New Year (2027)</strong>
+                                <span>Snowy village + fireworks + floating gift</span>
+                            </button>
+                            <button type="button" class="theme-option" data-theme="normal">
+                                <strong>Normal (Everyday)</strong>
+                                <span>Sunlit tropical Bahay Ni Kendra theme</span>
+                            </button>
+                        </div>
+                        <p class="preview-links">
+                            Quick preview:
+                            <a href="/?theme=christmas-newyear" target="_blank">Holiday ↗</a>
+                            &middot;
+                            <a href="/?theme=normal" target="_blank">Normal ↗</a>
+                        </p>
+
+                        <form id="settings-form" class="stack">
+                            <label class="toggle-row">
+                                <input type="checkbox" id="set-gift-enabled">
+                                <span>Show Floating Holiday Gift (1 gift per device MAC)</span>
+                            </label>
+                            <div class="row-3">
+                                <label class="field">
+                                    <span>Gift Valid Until</span>
+                                    <input type="date" id="set-gift-until">
+                                </label>
+                                <label class="field">
+                                    <span>Max Pauses (0 = ∞)</span>
+                                    <input type="number" id="set-max-pauses" min="0" max="99" value="0">
+                                </label>
+                                <label class="field">
+                                    <span>Pause Hold Days (0 = ∞)</span>
+                                    <input type="number" id="set-pause-hold-days" min="0" max="365" value="0">
+                                </label>
+                            </div>
+                            <label class="field">
+                                <span>Gift Label Text</span>
+                                <input type="text" id="set-gift-label" maxlength="80">
+                            </label>
+                            <hr class="divider">
+                            <label class="toggle-row">
+                                <input type="checkbox" id="set-banner-enabled">
+                                <span>Show Live Announcement Banner on Portal</span>
+                            </label>
+                            <div class="row-banner">
+                                <label class="field">
+                                    <span>Style</span>
+                                    <select id="set-banner-tone">
+                                        <option value="promo">Promo (Gold)</option>
+                                        <option value="info">Info (Teal)</option>
+                                        <option value="warn">Notice (Red)</option>
+                                    </select>
+                                </label>
+                                <label class="field">
+                                    <span>Banner Message</span>
+                                    <input type="text" id="set-banner-text" maxlength="160" placeholder="e.g. Promo: ₱20 = 24 hours today!">
+                                </label>
+                            </div>
+                            <button type="submit" class="btn primary">Save Settings</button>
+                        </form>
+                    </section>
+
+                    <!-- EDITABLE VOUCHER RATES / PLANS -->
+                    <section class="card">
+                        <div class="section-head">
+                            <div>
+                                <h2>Voucher Rates &amp; Plans</h2>
+                                <p class="muted small" style="margin:2px 0 0;">Automatically updates Customer Portal rates, Quick-Sell buttons, presets, and QR Poster.</p>
+                            </div>
+                            <div class="actions-cell">
+                                <button type="button" id="btn-add-plan" class="btn ghost small">+ Add Plan</button>
+                                <button type="button" id="btn-save-plans" class="btn primary small">Save Plans</button>
+                            </div>
+                        </div>
+                        <div id="plans-editor-list" class="plans-editor"></div>
+                    </section>
+                </div>
             </div>
         </main>
     </div>

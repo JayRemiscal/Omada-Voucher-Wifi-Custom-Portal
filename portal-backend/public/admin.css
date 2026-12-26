@@ -56,6 +56,83 @@ button { cursor: pointer; }
 }
 .mode-badge.live { background: #22c55e; color: #052e16; }
 
+/* === STICKY SECTION TABS === */
+.subnav {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  background: #fff;
+  border-bottom: 1px solid #e2e8f0;
+  box-shadow: 0 2px 10px rgba(15, 23, 42, .04);
+}
+.subnav-inner {
+  max-width: 1180px;
+  margin: 0 auto;
+  padding: 0 18px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+}
+.subnav-inner::-webkit-scrollbar { display: none; }
+.nav-tab {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  flex: 0 0 auto;
+  padding: 13px 14px;
+  border: 0;
+  border-bottom: 3px solid transparent;
+  background: transparent;
+  color: #475569;
+  font-size: 14px;
+  font-weight: 700;
+  white-space: nowrap;
+  transition: color .15s, border-color .15s, background-color .15s;
+}
+.nav-tab:hover { color: #0f172a; background: #f8fafc; }
+.nav-tab.active {
+  color: #0f766e;
+  border-bottom-color: #0d9488;
+}
+.tab-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: #e2e8f0;
+  color: #334155;
+  font-size: 11.5px;
+  font-weight: 800;
+}
+.nav-tab.active .tab-badge {
+  background: #ccfbf1;
+  color: #0f4c54;
+}
+
+.tab-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.stat-card.stat-link {
+  text-align: left;
+  width: 100%;
+  transition: border-color .15s, transform .1s, box-shadow .15s;
+}
+.stat-card.stat-link:hover {
+  border-color: #0d9488;
+  transform: translateY(-1px);
+  box-shadow: 0 6px 16px rgba(13, 148, 136, .1);
+}
+
 .container {
   max-width: 1180px;
   margin: 0 auto;
@@ -488,6 +565,9 @@ td.empty { text-align: center; color: #94a3b8; padding: 20px; }
     padding: 12px 10px 28px;
     gap: 12px;
   }
+  .subnav-inner { padding: 0 10px; gap: 2px; }
+  .nav-tab { padding: 11px 11px; font-size: 13px; }
+  .tab-panel { gap: 12px; }
   .card {
     padding: 14px;
     border-radius: 14px;

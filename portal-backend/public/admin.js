@@ -128,6 +128,12 @@
     document.getElementById('stat-unused-gifts').textContent = data.stats.unusedGifts;
     document.getElementById('stat-paused-saved').textContent = formatDur(data.stats.totalPausedSecondsSaved);
 
+    // Tab count badges
+    const sessBadge = document.getElementById('tab-badge-sessions');
+    const vouchBadge = document.getElementById('tab-badge-vouchers');
+    if (sessBadge) sessBadge.textContent = String((data.stats.activeSessions || 0) + (data.stats.pausedSessions || 0));
+    if (vouchBadge) vouchBadge.textContent = String(data.stats.unusedPaid || 0);
+
     // Settings
     document.querySelectorAll('.theme-option').forEach((btn) => {
       btn.classList.toggle('active', btn.dataset.theme === data.settings.activeTheme);
@@ -787,6 +793,38 @@
       showAlert(err.message, true);
     }
   });
+
+  // Section Tab Navigation (Overview / Sessions & Logs / Vouchers / Settings & Plans)
+  const navTabs = [...document.querySelectorAll('.nav-tab[data-tab]')];
+  const tabPanels = [...document.querySelectorAll('.tab-panel[data-tab-panel]')];
+
+  function activateTab(tabName) {
+    const valid = navTabs.some((b) => b.dataset.tab === tabName) ? tabName : 'overview';
+    for (const btn of navTabs) {
+      const isActive = btn.dataset.tab === valid;
+      btn.classList.toggle('active', isActive);
+      btn.setAttribute('aria-selected', isActive ? 'true' : 'false');
+    }
+    for (const panel of tabPanels) {
+      panel.hidden = panel.dataset.tabPanel !== valid;
+    }
+    try { localStorage.setItem('kendra_admin_tab', valid); } catch {}
+  }
+
+  for (const btn of navTabs) {
+    btn.addEventListener('click', () => activateTab(btn.dataset.tab));
+  }
+  document.querySelectorAll('[data-jump-tab]').forEach((el) => {
+    el.addEventListener('click', () => activateTab(el.dataset.jumpTab));
+  });
+
+  try {
+    const hashTab = (window.location.hash || '').replace(/^#/, '');
+    const savedTab = localStorage.getItem('kendra_admin_tab') || 'overview';
+    activateTab(hashTab || savedTab);
+  } catch {
+    activateTab('overview');
+  }
 
   refresh();
   window.setInterval(() => {
