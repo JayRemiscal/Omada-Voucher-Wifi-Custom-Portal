@@ -839,7 +839,7 @@ export function createPortalServer(overrides = {}) {
             SELECT pl.*, dn.nickname AS device_name
             FROM pause_logs pl
             LEFT JOIN device_notes dn ON dn.client_mac = pl.client_mac
-            ORDER BY pl.id DESC LIMIT 40
+            ORDER BY pl.id DESC LIMIT 150
           `).all();
 
           // Sales & Revenue tracker (local day / 7-day / month / all-time from activated paid vouchers)

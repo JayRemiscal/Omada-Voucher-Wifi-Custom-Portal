@@ -174,7 +174,23 @@
 
                 <!-- ACTIVITY LOG -->
                 <section class="card">
-                    <h2>Activity Log (Login / Top-Up / Extend / Pause / Resume)</h2>
+                    <div class="section-head">
+                        <h2>Activity Log (Login / Top-Up / Extend / Pause / Resume)</h2>
+                        <div class="actions-cell">
+                            <input type="search" id="log-search" class="search-input" placeholder="Search code, name, MAC…">
+                            <select id="log-filter" class="filter-select">
+                                <option value="all">All Actions</option>
+                                <option value="activate">Activate</option>
+                                <option value="pause">Pause</option>
+                                <option value="resume">Resume</option>
+                                <option value="topup">Top-Up</option>
+                                <option value="extend">Extend</option>
+                                <option value="unbind">Unbind</option>
+                                <option value="expire">Expire</option>
+                                <option value="revoke">Revoke</option>
+                            </select>
+                        </div>
+                    </div>
                     <div class="table-wrap">
                         <table>
                             <thead>
@@ -410,10 +426,9 @@
             <div class="poster-cta">Scan to Check Time, Pause, Resume, or Add Voucher</div>
             <div class="poster-url-caption" id="poster-url-caption">http://192.168.123.36/</div>
             <div class="poster-rates" id="poster-rates-preview">
-                <span><strong>5h</strong> · ₱5</span>
-                <span><strong>10h</strong> · ₱10</span>
-                <span><strong>15h</strong> · ₱15</span>
-                <span><strong>20h</strong> · ₱20</span>
+                <span><strong>5 hours</strong> · ₱5</span>
+                <span><strong>12 hours</strong> · ₱10</span>
+                <span><strong>18 hours</strong> · ₱15</span>
             </div>
         </div>
     </dialog>

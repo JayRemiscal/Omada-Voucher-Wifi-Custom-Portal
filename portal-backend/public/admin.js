@@ -14,6 +14,8 @@
   const plansEditorList = document.getElementById('plans-editor-list');
   const sessionSearchInput = document.getElementById('session-search');
   const voucherSearchInput = document.getElementById('voucher-search');
+  const logSearchInput = document.getElementById('log-search');
+  const logFilterSelect = document.getElementById('log-filter');
 
   let dashData = null;
   let lastGeneratedVouchers = [];
@@ -166,30 +168,51 @@
 
     renderSessions();
     renderVouchers();
+    renderLogs();
+  }
 
-    // Activity logs
+  function renderLogs() {
+    if (!dashData) return;
     const logsBody = document.getElementById('logs-body');
-    if (!data.pauseLogs.length) {
-      logsBody.innerHTML = '<tr><td colspan="4" class="empty">No activity yet.</td></tr>';
-    } else {
-      logsBody.innerHTML = data.pauseLogs.map((l) => {
-        const cls =
-          l.action === 'extend' ? 'extend'
-            : (l.action === 'topup' || l.action === 'unbind') ? 'topup'
-            : (l.action === 'resume' || l.action === 'activate') ? 'active'
-            : l.action === 'pause' ? 'paused'
-            : 'expired';
-        const who = l.device_name ? `${l.device_name} (${l.client_mac})` : l.client_mac;
-        return `
-          <tr>
-            <td><span class="pill ${cls}">${escapeHtml(l.action)}</span></td>
-            <td class="mono">${escapeHtml(l.voucher_code)}<br><small style="color:#64748b">${escapeHtml(who)}</small></td>
-            <td>${l.added_seconds > 0 ? `+${formatDur(l.added_seconds)}` : '—'}</td>
-            <td>${new Date(l.created_at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' })}</td>
-          </tr>
-        `;
-      }).join('');
+    const q = (logSearchInput.value || '').trim().toLowerCase();
+    const actionFilter = logFilterSelect.value || 'all';
+    const list = (dashData.pauseLogs || []).filter((l) => {
+      if (actionFilter !== 'all') {
+        if (actionFilter === 'expire') {
+          if (l.action !== 'expire' && l.action !== 'pause_expire') return false;
+        } else if (l.action !== actionFilter) {
+          return false;
+        }
+      }
+      if (!q) return true;
+      return (
+        String(l.voucher_code || '').toLowerCase().includes(q) ||
+        String(l.client_mac || '').toLowerCase().includes(q) ||
+        String(l.device_name || '').toLowerCase().includes(q) ||
+        String(l.action || '').toLowerCase().includes(q)
+      );
+    });
+    if (!list.length) {
+      logsBody.innerHTML = `<tr><td colspan="4" class="empty">${q || actionFilter !== 'all' ? 'No activity matches your search.' : 'No activity yet.'}</td></tr>`;
+      return;
     }
+    logsBody.innerHTML = list.map((l) => {
+      const cls =
+        l.action === 'extend' ? 'extend'
+          : (l.action === 'topup' || l.action === 'unbind') ? 'topup'
+          : (l.action === 'resume' || l.action === 'activate') ? 'active'
+          : l.action === 'pause' ? 'paused'
+          : 'expired';
+      const who = l.device_name ? `${l.device_name} (${l.client_mac})` : l.client_mac;
+      return `
+        <tr>
+          <td><span class="pill ${cls}">${escapeHtml(l.action)}</span></td>
+          <td class="mono">${escapeHtml(l.voucher_code)}<br><small style="color:#64748b">${escapeHtml(who)}</small></td>
+          <td>${l.added_seconds > 0 ? `+${formatDur(l.added_seconds)}` : '—'}</td>
+          <td>${new Date(l.created_at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' })}</td>
+        </tr>
+      `;
+    }).join('');
   }
 
   function renderQuickSellButtons(plans, vouchers) {
@@ -651,6 +674,8 @@
 
   sessionSearchInput.addEventListener('input', renderSessions);
   voucherSearchInput.addEventListener('input', renderVouchers);
+  logSearchInput.addEventListener('input', renderLogs);
+  logFilterSelect.addEventListener('change', renderLogs);
 
   // Voucher format selector & live sample preview
   const genFormatEl = document.getElementById('gen-format');
