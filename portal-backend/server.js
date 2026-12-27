@@ -464,6 +464,7 @@ export function createPortalServer(overrides = {}) {
           theme: effectiveTheme,
           activeTheme: settings.activeTheme,
           maxPausesPerVoucher: settings.maxPausesPerVoucher,
+          minPausePricePhp: settings.minPausePricePhp,
           plans: settings.plans,
           banner: {
             enabled: settings.bannerEnabled && Boolean(settings.bannerText.trim()),
@@ -974,6 +975,9 @@ export function createPortalServer(overrides = {}) {
           if (body.maxPauseHoldDays !== undefined) {
             updateSetting(db, 'max_pause_hold_days', Math.max(0, Math.min(365, Number(body.maxPauseHoldDays) || 0)));
           }
+          if (body.minPausePricePhp !== undefined) {
+            updateSetting(db, 'min_pause_price_php', Math.max(0, Math.min(9999, Math.floor(Number(body.minPausePricePhp) || 0))));
+          }
           if (typeof body.bannerEnabled === 'boolean') {
             updateSetting(db, 'banner_enabled', body.bannerEnabled ? '1' : '0');
           }
@@ -1050,7 +1054,7 @@ export function createPortalServer(overrides = {}) {
 
         if (method === 'POST' && pathname === '/api/admin/session/pause') {
           const body = await readJsonBody(req);
-          const result = await engine.pauseSession({ clientMac: body.clientMac });
+          const result = await engine.pauseSession({ clientMac: body.clientMac, adminOverride: true });
           sendJson(res, 200, { ok: true, ...result });
           return;
         }

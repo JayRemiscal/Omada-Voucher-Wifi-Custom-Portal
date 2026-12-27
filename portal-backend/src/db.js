@@ -91,6 +91,9 @@ export function initDatabase(dbPath, defaultTheme = 'christmas-newyear', { seedD
   if (!cols.some((c) => c.name === 'dispensed_at')) {
     db.exec('ALTER TABLE vouchers ADD COLUMN dispensed_at INTEGER');
   }
+  if (!cols.some((c) => c.name === 'pause_allowed')) {
+    db.exec('ALTER TABLE vouchers ADD COLUMN pause_allowed INTEGER');
+  }
   db.exec('CREATE INDEX IF NOT EXISTS idx_vouchers_ip_status ON vouchers(last_ip, status);');
 
   db.exec(`
@@ -151,6 +154,7 @@ export function initDatabase(dbPath, defaultTheme = 'christmas-newyear', { seedD
   setDefault.run('gift_label', 'Free 1-Hour Holiday Gift WiFi');
   setDefault.run('max_pauses_per_voucher', '0'); // 0 = unlimited pauses
   setDefault.run('max_pause_hold_days', '0');    // 0 = paused vouchers never auto-expire
+  setDefault.run('min_pause_price_php', '0');    // 0 = all plans can pause; e.g. 10 = ₱10+ only
   setDefault.run('plans_json', JSON.stringify(DEFAULT_PLANS));
   setDefault.run('banner_enabled', '0');
   setDefault.run('banner_text', '');
@@ -189,6 +193,7 @@ export function getSettings(db) {
     giftLabel: map.gift_label || 'Free Holiday Gift WiFi',
     maxPausesPerVoucher: Number(map.max_pauses_per_voucher || 0),
     maxPauseHoldDays: Number(map.max_pause_hold_days || 0),
+    minPausePricePhp: Number(map.min_pause_price_php || 0),
     plans: sanitizePlans(map.plans_json),
     bannerEnabled: map.banner_enabled === '1',
     bannerText: map.banner_text || '',

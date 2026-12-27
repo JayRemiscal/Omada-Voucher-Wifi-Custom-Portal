@@ -156,6 +156,7 @@
     document.getElementById('set-gift-label').value = data.settings.giftLabel || '';
     document.getElementById('set-max-pauses').value = data.settings.maxPausesPerVoucher || 0;
     document.getElementById('set-pause-hold-days').value = data.settings.maxPauseHoldDays || 0;
+    document.getElementById('set-min-pause-price').value = data.settings.minPausePricePhp || 0;
     document.getElementById('set-banner-enabled').checked = Boolean(data.settings.bannerEnabled);
     document.getElementById('set-banner-tone').value = data.settings.bannerTone || 'promo';
     document.getElementById('set-banner-text').value = data.settings.bannerText || '';
@@ -315,9 +316,11 @@
 
   function renderPosterRatesPreview(plans) {
     if (!posterRatesPreview) return;
-    posterRatesPreview.innerHTML = plans.map((p) =>
-      `<span><strong>${escapeHtml(p.label)}</strong> · ${formatPhp(p.pricePhp)}</span>`
-    ).join('');
+    const minPause = Number(dashData?.settings?.minPausePricePhp || 0);
+    posterRatesPreview.innerHTML = plans.map((p) => {
+      const tag = minPause > 0 && Number(p.pricePhp || 0) >= minPause ? ' · ⏸ Pause' : '';
+      return `<span><strong>${escapeHtml(p.label)}</strong> · ${formatPhp(p.pricePhp)}${tag}</span>`;
+    }).join('');
   }
 
   function renderPlansEditor() {
@@ -511,8 +514,14 @@
       { label: '15 hours', pricePhp: 15 },
       { label: '20 hours', pricePhp: 20 }
     ];
+    const minPause = Number(dashData?.settings?.minPausePricePhp || 0);
     const ratesCols = Math.min(4, Math.max(1, plans.length));
-    const ratesHtml = plans.map((p) => `<div><strong>${formatPhp(p.pricePhp)}</strong><span>${escapeHtml(p.label)}</span></div>`).join('');
+    const ratesHtml = plans.map((p) => {
+      const tag = minPause > 0
+        ? `<small style="display:block;font-size:11px;margin-top:3px;font-weight:700;color:${Number(p.pricePhp || 0) >= minPause ? '#0f766e' : '#94a3b8'}">${Number(p.pricePhp || 0) >= minPause ? '⏸ Pause & Resume' : 'Continuous'}</small>`
+        : '';
+      return `<div><strong>${formatPhp(p.pricePhp)}</strong><span>${escapeHtml(p.label)}</span>${tag}</div>`;
+    }).join('');
     const w = window.open('', '_blank', 'width=800,height=950');
     if (!w) {
       showAlert('Pop-up blocked — please allow pop-ups to print the QR poster.', true);
@@ -635,6 +644,7 @@
         giftLabel: document.getElementById('set-gift-label').value,
         maxPausesPerVoucher: Number(document.getElementById('set-max-pauses').value || 0),
         maxPauseHoldDays: Number(document.getElementById('set-pause-hold-days').value || 0),
+        minPausePricePhp: Number(document.getElementById('set-min-pause-price').value || 0),
         bannerEnabled: document.getElementById('set-banner-enabled').checked,
         bannerTone: document.getElementById('set-banner-tone').value,
         bannerText: document.getElementById('set-banner-text').value

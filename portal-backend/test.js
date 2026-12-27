@@ -654,6 +654,60 @@ try {
   }
   console.log('PASS 29: Double-gift blocking and Admin alert flagging verified');
 
+  // 30. Tiered Pause (minPausePricePhp = 10 -> ₱5 is continuous, ₱10+ or ₱10+ top-up unlocks Pause)
+  const tpSrv = createPortalServer({
+    dbPath: path.join(tmpDir, 'tiered-pause.db'),
+    omadaMode: 'demo',
+    adminPath: '/admin',
+    counterPath: '/counter',
+    adminAllowIps: [],
+    adminPassword: 'tp-password'
+  });
+  await new Promise((resolve) => tpSrv.server.listen(0, '127.0.0.1', resolve));
+  try {
+    const tpPort = tpSrv.server.address().port;
+    const tpReq = async (route, method = 'GET', body = null, cookie = '') => {
+      const headers = { Accept: 'application/json' };
+      if (cookie) headers.Cookie = cookie;
+      if (body !== null) headers['Content-Type'] = 'application/json';
+      const r = await fetch(`http://127.0.0.1:${tpPort}${route}`, {
+        method, headers, body: body !== null ? JSON.stringify(body) : undefined
+      });
+      return { status: r.status, headers: r.headers, json: await r.json() };
+    };
+    const tpLogin = await tpReq('/api/admin/login', 'POST', { password: 'tp-password' });
+    const tpCookie = tpLogin.headers.get('set-cookie').split(';')[0];
+
+    const setMin = await tpReq('/api/admin/settings', 'POST', { minPausePricePhp: 10 }, tpCookie);
+    assert.equal(setMin.status, 200);
+    assert.equal(setMin.json.settings.minPausePricePhp, 10);
+
+    // Phone 1 redeems ₱5 (DEMO5H) -> canPause=false and Pause returns 403
+    const m5 = 'AA-BB-CC-55-00-01';
+    const r5 = await tpReq('/api/portal/redeem', 'POST', { code: 'DEMO5H', clientMac: m5 });
+    assert.equal(r5.status, 200);
+    assert.equal(r5.json.session.canPause, false);
+    const blockedPause = await tpReq('/api/portal/pause', 'POST', { clientMac: m5 });
+    assert.equal(blockedPause.status, 403, '₱5 voucher must not be allowed to pause when minPausePricePhp=10');
+
+    // Topping up that ₱5 session with a ₱10 voucher (DEMO10H) immediately unlocks Pause!
+    const topup10 = await tpReq('/api/portal/topup', 'POST', { code: 'DEMO10H', clientMac: m5 });
+    assert.equal(topup10.status, 200);
+    assert.equal(topup10.json.session.canPause, true);
+    const unlockedPause = await tpReq('/api/portal/pause', 'POST', { clientMac: m5 });
+    assert.equal(unlockedPause.status, 200);
+
+    // Phone 2 redeems ₱15 (DEMO15H) directly -> canPause=true immediately
+    const m15 = 'AA-BB-CC-55-00-02';
+    const r15 = await tpReq('/api/portal/redeem', 'POST', { code: 'DEMO15H', clientMac: m15 });
+    assert.equal(r15.status, 200);
+    assert.equal(r15.json.session.canPause, true);
+    assert.equal((await tpReq('/api/portal/pause', 'POST', { clientMac: m15 })).status, 200);
+  } finally {
+    await new Promise((resolve) => tpSrv.server.close(resolve));
+  }
+  console.log('PASS 30: Tiered Pause (₱5 continuous, ₱10+ or ₱10+ top-up unlocks Pause) verified');
+
   // 9. Admin brute-force lockout after 5 wrong passwords (run last since it locks this IP)
   for (let i = 0; i < 5; i++) {
     const bad = await req('/api/admin/login', 'POST', { password: `wrong-${i}` });
@@ -663,7 +717,7 @@ try {
   assert.equal(locked.status, 429, 'Admin login should lock out after 5 failed attempts');
   console.log('PASS 9: Admin brute-force login lockout verified');
 
-  console.log('\nALL 29 SECURITY, ALERTS, COUNTER QR & PAUSE/RESUME TESTS PASSED SUCCESSFULLY!');
+  console.log('\nALL 30 SECURITY, ALERTS, TIERED PAUSE & COUNTER QR TESTS PASSED SUCCESSFULLY!');
 } finally {
   await new Promise((resolve) => server.close(resolve));
   fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });

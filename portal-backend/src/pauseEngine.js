@@ -358,6 +358,13 @@ export class PauseEngine {
     return mac;
   }
 
+  canVoucherPause(voucher, settings) {
+    const minPrice = Number(settings?.minPausePricePhp || 0);
+    if (minPrice <= 0) return true;
+    if (voucher.pause_allowed === 1) return true;
+    return Number(voucher.price_php || 0) >= minPrice;
+  }
+
   /**
    * Build live session snapshot for a clientMac.
    */
@@ -380,6 +387,7 @@ export class PauseEngine {
     if (!row) return null;
 
     const settings = getSettings(this.db);
+    const canPause = this.canVoucherPause(row, settings);
 
     if (row.status === 'active') {
       const remainingMs = Math.max(0, (row.expires_at || 0) - now);
@@ -403,6 +411,8 @@ export class PauseEngine {
         totalPausedSeconds: row.total_paused_seconds,
         pauseCount: row.pause_count,
         maxPausesPerVoucher: settings.maxPausesPerVoucher,
+        canPause,
+        minPausePricePhp: settings.minPausePricePhp,
         serverTime: now
       };
     }
@@ -426,6 +436,8 @@ export class PauseEngine {
       totalPausedSeconds: row.total_paused_seconds,
       pauseCount: row.pause_count,
       maxPausesPerVoucher: settings.maxPausesPerVoucher,
+      canPause: true,
+      minPausePricePhp: settings.minPausePricePhp,
       serverTime: now
     };
   }
@@ -620,6 +632,12 @@ export class PauseEngine {
     }
 
     const settings = getSettings(this.db);
+    if (!ctx.adminOverride && !this.canVoucherPause(voucher, settings)) {
+      throw Object.assign(
+        new Error(`Pause & Resume is available on ₱${settings.minPausePricePhp}+ plans. Add a ₱${settings.minPausePricePhp}+ voucher to unlock Pause!`),
+        { statusCode: 403 }
+      );
+    }
     if (settings.maxPausesPerVoucher > 0 && voucher.pause_count >= settings.maxPausesPerVoucher) {
       throw Object.assign(
         new Error(`Maximum pause limit (${settings.maxPausesPerVoucher}) reached for this voucher.`),
@@ -897,14 +915,17 @@ export class PauseEngine {
             throw Object.assign(new Error('This voucher was already used.'), { statusCode: 409 });
           }
 
+          const settings = getSettings(this.db);
+          const unlocksPause = settings.minPausePricePhp > 0 && Number(topup.price_php || 0) >= settings.minPausePricePhp;
           this.db.prepare(`
             UPDATE vouchers
             SET duration_seconds = duration_seconds + ?,
                 remaining_seconds = ?,
                 expires_at = ?,
+                pause_allowed = CASE WHEN ? = 1 THEN 1 ELSE pause_allowed END,
                 last_ip = COALESCE(?, last_ip)
             WHERE code = ?
-          `).run(addedSeconds, newRemainingSeconds, newExpiresAt, ctx.clientIp || null, current.code);
+          `).run(addedSeconds, newRemainingSeconds, newExpiresAt, unlocksPause ? 1 : 0, ctx.clientIp || null, current.code);
 
           this.db.prepare(`
             INSERT INTO pause_logs (voucher_code, client_mac, action, paused_duration_seconds, added_seconds, remaining_seconds, new_expires_at, created_at)

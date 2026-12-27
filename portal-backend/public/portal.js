@@ -103,6 +103,7 @@
     omadaMode: '',
     theme: 'christmas-newyear',
     maxPausesPerVoucher: 0,
+    minPausePricePhp: 0,
     session: null,
     sessionSyncedAt: 0,
     gift: null,
@@ -172,8 +173,9 @@
     }
   }
 
-  function applyPlans(plans) {
+  function applyPlans(plans, minPausePricePhp = 0) {
     if (!el.ratesList || !Array.isArray(plans) || !plans.length) return;
+    const minPause = Number(minPausePricePhp || 0);
     el.ratesList.innerHTML = '';
     for (const p of plans) {
       const wrap = document.createElement('div');
@@ -181,6 +183,13 @@
       const dd = document.createElement('dd');
       dt.textContent = p.label || '';
       dd.textContent = `\u20B1${Number(p.pricePhp || 0).toLocaleString()}`;
+      if (minPause > 0) {
+        const perk = document.createElement('span');
+        const hasPause = Number(p.pricePhp || 0) >= minPause;
+        perk.className = hasPause ? 'rate-perk' : 'rate-perk muted';
+        perk.textContent = hasPause ? '\u23F8 Pause' : 'Continuous';
+        wrap.appendChild(perk);
+      }
       wrap.appendChild(dt);
       wrap.appendChild(dd);
       el.ratesList.appendChild(wrap);
@@ -234,20 +243,27 @@
       el.loginView.hidden = true;
       el.sessionView.hidden = false;
       const isPaused = s.status === 'paused';
+      const canPause = s.canPause !== false;
+      const minPause = Number(s.minPausePricePhp ?? state.minPausePricePhp ?? 0);
       el.sessionBox.classList.toggle('is-paused', isPaused);
       el.sessionBadgeText.textContent = isPaused ? 'Paused' : 'Connected';
       el.sessionCodeChip.textContent = s.code;
       el.intro.textContent = isPaused
         ? 'Your Wi-Fi timer is paused. Tap Resume Time whenever you\u2019re ready to reconnect.'
-        : 'You are connected! You can pause your timer anytime if you need a break.';
-      el.btnPause.hidden = isPaused;
+        : canPause
+          ? 'You are connected! You can pause your timer anytime if you need a break.'
+          : `You are connected! Continuous plan \u2014 add a \u20B1${minPause}+ voucher anytime to unlock Pause & Resume.`;
+      el.btnPause.hidden = isPaused || !canPause;
       el.btnResume.hidden = !isPaused;
       el.btnBrowse.hidden = isPaused;
       el.btnBrowse.href = sanitizeHttpUrl(omadaCtx.originUrl) || 'https://www.google.com';
 
       const maxPauses = Number(s.maxPausesPerVoucher ?? state.maxPausesPerVoucher ?? 0);
       const usedPauses = Number(s.pauseCount || 0);
-      if (maxPauses > 0) {
+      if (!canPause && !isPaused) {
+        el.metaRemainingPauses.textContent = `\u20B1${minPause}+ only`;
+        el.btnPause.disabled = true;
+      } else if (maxPauses > 0) {
         const left = Math.max(0, maxPauses - usedPauses);
         el.metaRemainingPauses.textContent = `${left} left`;
         el.btnPause.disabled = left === 0;
@@ -393,6 +409,7 @@
 
       state.omadaMode = data.omadaMode;
       state.maxPausesPerVoucher = Number(data.maxPausesPerVoucher || 0);
+      state.minPausePricePhp = Number(data.minPausePricePhp || 0);
       if (data.clientMac && !omadaCtx.clientMac) {
         omadaCtx.clientMac = data.clientMac;
         try {
@@ -405,7 +422,7 @@
 
       applyTheme(data.theme);
       applyBanner(data.banner);
-      applyPlans(data.plans);
+      applyPlans(data.plans, state.minPausePricePhp);
       el.demoBar.hidden = data.omadaMode !== 'demo' || Boolean(omadaCtx.clientMac);
       renderView();
 

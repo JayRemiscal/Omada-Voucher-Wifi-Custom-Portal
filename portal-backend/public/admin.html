@@ -373,11 +373,17 @@
                                 <input type="checkbox" id="set-gift-enabled">
                                 <span>Show Floating Holiday Gift (1 gift per device MAC)</span>
                             </label>
-                            <div class="row-3">
+                            <div class="row-2">
                                 <label class="field">
                                     <span>Gift Valid Until</span>
                                     <input type="date" id="set-gift-until">
                                 </label>
+                                <label class="field">
+                                    <span>Min Pause Price (₱, 0 = All)</span>
+                                    <input type="number" id="set-min-pause-price" min="0" max="9999" value="0">
+                                </label>
+                            </div>
+                            <div class="row-2">
                                 <label class="field">
                                     <span>Max Pauses (0 = ∞)</span>
                                     <input type="number" id="set-max-pauses" min="0" max="99" value="0">

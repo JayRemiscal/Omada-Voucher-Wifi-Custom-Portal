@@ -607,6 +607,23 @@ button { background: none; border: 0; padding: 0; color: inherit; }
 .rates dl div + div { border-left: 1px solid var(--rates-div); }
 .rates dd { font-size: 22px; font-weight: 750; letter-spacing: -.6px; line-height: 1.1; color: var(--accent-deep); margin: 0; }
 .rates dt { font-weight: 500; font-size: 13px; color: var(--muted); }
+.rate-perk {
+  display: inline-block;
+  margin: 2px auto 0;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 750;
+  letter-spacing: .3px;
+  background: #dcfce7;
+  color: #166534;
+}
+.rate-perk.muted {
+  background: transparent;
+  color: var(--muted);
+  font-weight: 600;
+  opacity: .8;
+}
 
 .location { margin: 18px 0; gap: 6px; font-size: 15px; }
 .location .icon { color: var(--pin-color); }
