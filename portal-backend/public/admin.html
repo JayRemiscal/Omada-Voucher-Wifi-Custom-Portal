@@ -114,6 +114,27 @@
                         </div>
                     </div>
                     <div class="plan-strip" id="sales-by-plan"></div>
+
+                    <div class="chart-wrap">
+                        <div class="chart-head">
+                            <div>
+                                <h3 class="chart-title">Daily Sales Chart</h3>
+                                <span class="chart-meta" id="sales-chart-meta">Last 7 days</span>
+                            </div>
+                            <div class="chart-controls">
+                                <div class="seg-group" id="sales-range-group" role="group" aria-label="Chart range">
+                                    <button type="button" class="seg-btn active" data-days="7">7D</button>
+                                    <button type="button" class="seg-btn" data-days="14">14D</button>
+                                    <button type="button" class="seg-btn" data-days="30">30D</button>
+                                </div>
+                                <button type="button" id="btn-export-sales-csv" class="btn ghost small">CSV ↓</button>
+                            </div>
+                        </div>
+                        <div class="sales-chart-scroll">
+                            <div class="sales-chart" id="sales-chart" aria-label="Daily sales bar chart"></div>
+                        </div>
+                        <div class="chart-detail" id="sales-chart-detail" hidden></div>
+                    </div>
                 </section>
 
                 <!-- QUICK-SELL COUNTER MODE -->

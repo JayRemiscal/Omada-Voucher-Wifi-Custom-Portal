@@ -908,6 +908,41 @@ export function createPortalServer(overrides = {}) {
             ORDER BY price_php ASC
           `).all();
 
+          // Daily sales series for the last 30 local calendar days (oldest -> today)
+          const startOf30Days = new Date(nowDate.getFullYear(), nowDate.getMonth(), nowDate.getDate() - 29).getTime();
+          const recentPaidRows = db.prepare(`
+            SELECT activated_at, price_php
+            FROM vouchers
+            WHERE activated_at IS NOT NULL AND activated_at >= ? AND is_gift = 0 AND price_php > 0
+          `).all(startOf30Days);
+
+          const dailyBuckets = new Map();
+          const dayNames = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+          const monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+          const toDayKey = (d) =>
+            `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+
+          for (let offset = 29; offset >= 0; offset--) {
+            const d = new Date(nowDate.getFullYear(), nowDate.getMonth(), nowDate.getDate() - offset);
+            const key = toDayKey(d);
+            dailyBuckets.set(key, {
+              date: key,
+              label: `${monthNames[d.getMonth()]} ${d.getDate()}`,
+              shortDay: dayNames[d.getDay()],
+              totalPhp: 0,
+              count: 0
+            });
+          }
+          for (const row of recentPaidRows) {
+            const key = toDayKey(new Date(row.activated_at));
+            const bucket = dailyBuckets.get(key);
+            if (bucket) {
+              bucket.totalPhp += Number(row.price_php || 0);
+              bucket.count += 1;
+            }
+          }
+          const dailySales = [...dailyBuckets.values()];
+
           const lanIp = getPrimaryLanIpv4();
           const portPart = cfg.port === 80 ? '' : `:${cfg.port}`;
 
@@ -942,7 +977,8 @@ export function createPortalServer(overrides = {}) {
               monthCount: salesSummary.monthCount || 0,
               allTimePhp: salesSummary.allTimePhp || 0,
               allTimeCount: salesSummary.allTimeCount || 0,
-              byPlan: salesByPlan
+              byPlan: salesByPlan,
+              daily: dailySales
             },
             backups: backups.listBackups(),
             sessions,

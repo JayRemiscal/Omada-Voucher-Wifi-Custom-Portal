@@ -417,6 +417,166 @@ td.empty { text-align: center; color: #94a3b8; padding: 20px; }
   font-weight: 700;
 }
 
+/* === DAILY SALES BAR CHART === */
+.chart-wrap {
+  margin-top: 16px;
+  padding-top: 15px;
+  border-top: 1px dashed #cbd5e1;
+}
+.chart-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+.chart-title {
+  margin: 0;
+  font-size: 14.5px;
+  font-weight: 800;
+  color: #0f172a;
+}
+.chart-meta {
+  display: block;
+  font-size: 12px;
+  font-weight: 600;
+  color: #64748b;
+  margin-top: 1px;
+}
+.chart-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.seg-group {
+  display: inline-flex;
+  padding: 3px;
+  border-radius: 9px;
+  background: #f1f5f9;
+  border: 1px solid #e2e8f0;
+}
+.seg-btn {
+  padding: 4px 10px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: #475569;
+  font-size: 12px;
+  font-weight: 750;
+}
+.seg-btn.active {
+  background: #0d9488;
+  color: #fff;
+  box-shadow: 0 2px 6px rgba(13, 148, 136, .25);
+}
+.sales-chart-scroll {
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  padding-bottom: 2px;
+}
+.sales-chart {
+  display: grid;
+  align-items: end;
+  gap: 8px;
+  min-height: 178px;
+  padding: 18px 10px 8px;
+  border-radius: 13px;
+  background:
+    repeating-linear-gradient(
+      to top,
+      transparent 0,
+      transparent 35px,
+      rgba(148, 163, 184, .18) 35px,
+      rgba(148, 163, 184, .18) 36px
+    ),
+    #f8fafc;
+  border: 1px solid #e2e8f0;
+}
+.sales-chart.cols-7 { grid-template-columns: repeat(7, minmax(38px, 1fr)); }
+.sales-chart.cols-14 { grid-template-columns: repeat(14, minmax(28px, 1fr)); gap: 5px; }
+.sales-chart.cols-30 { grid-template-columns: repeat(30, minmax(20px, 1fr)); gap: 4px; }
+
+.chart-col {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 5px;
+  height: 152px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+}
+.chart-col:hover .chart-bar,
+.chart-col.selected .chart-bar {
+  filter: brightness(1.08);
+  transform: scaleY(1.03);
+}
+.chart-val {
+  font-size: 10.5px;
+  font-weight: 800;
+  color: #0f4c54;
+  line-height: 1;
+  white-space: nowrap;
+}
+.chart-val.zero { color: #94a3b8; font-weight: 600; }
+.sales-chart.cols-30 .chart-val { display: none; }
+.chart-bar-track {
+  width: 100%;
+  flex: 1;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+}
+.chart-bar {
+  width: 100%;
+  max-width: 34px;
+  min-height: 4px;
+  border-radius: 7px 7px 3px 3px;
+  background: linear-gradient(180deg, #14b8a6 0%, #0f766e 100%);
+  transform-origin: bottom;
+  transition: height .25s ease, transform .12s ease, filter .12s ease;
+}
+.chart-bar.empty {
+  background: #cbd5e1;
+  opacity: .55;
+}
+.chart-col.today .chart-bar {
+  background: linear-gradient(180deg, #22c55e 0%, #0d9488 100%);
+  box-shadow: 0 3px 10px rgba(13, 148, 136, .3);
+}
+.chart-lbl {
+  font-size: 11px;
+  font-weight: 700;
+  color: #475569;
+  white-space: nowrap;
+  line-height: 1.1;
+  text-align: center;
+}
+.chart-lbl small {
+  display: block;
+  font-size: 9.5px;
+  font-weight: 600;
+  color: #94a3b8;
+}
+.chart-col.today .chart-lbl { color: #0f766e; font-weight: 850; }
+.sales-chart.cols-14 .chart-lbl small,
+.sales-chart.cols-30 .chart-lbl small { display: none; }
+.sales-chart.cols-30 .chart-lbl { font-size: 9.5px; }
+.chart-detail {
+  margin-top: 8px;
+  padding: 7px 11px;
+  border-radius: 9px;
+  background: #f0fdfa;
+  border: 1px solid #99f6e4;
+  color: #0f4c54;
+  font-size: 12.5px;
+  font-weight: 700;
+  text-align: center;
+}
+
 /* === COUNTER QR POSTER MODAL === */
 .poster-dialog {
   width: min(500px, 100% - 28px);
@@ -661,6 +821,10 @@ td.empty { text-align: center; color: #94a3b8; padding: 20px; }
 
   .plan-strip { gap: 6px; margin-top: 10px; }
   .plan-chip { font-size: 11.5px; padding: 4px 9px; }
+  .sales-chart { min-height: 158px; padding: 14px 6px 6px; gap: 5px; }
+  .chart-col { height: 136px; }
+  .chart-val { font-size: 9.5px; }
+  .chart-lbl { font-size: 10px; }
 
   .theme-picker { grid-template-columns: 1fr; gap: 8px; }
   .row-2, .row-banner { grid-template-columns: 1fr; gap: 10px; }

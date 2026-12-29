@@ -200,14 +200,18 @@ try {
   assert.ok(topupWhileActive.json.session.remainingSeconds > 107000, 'Expected ~30 hours remaining after stacking 15h');
   console.log('PASS 10: Top-Up / Stack Voucher works on both paused and active sessions');
 
-  // 11. Sales & Revenue Tracker in Admin Dashboard (DEMO5H ₱5 + DEMO10H ₱10 + DEMO15H ₱15 = ₱30; free gift = ₱0)
+  // 11. Sales & Revenue Tracker + 30-day Daily Sales series (DEMO5H ₱5 + DEMO10H ₱10 + DEMO15H ₱15 = ₱30; free gift = ₱0)
   const salesDash = await req('/api/admin/dashboard', 'GET', null, adminCookie);
   assert.equal(salesDash.status, 200);
   assert.equal(salesDash.json.sales.todayPhp, 30, `Expected ₱30 today, got ₱${salesDash.json.sales.todayPhp}`);
   assert.equal(salesDash.json.sales.todayCount, 3);
   assert.equal(salesDash.json.sales.byPlan.length, 3);
+  assert.equal(salesDash.json.sales.daily.length, 30, 'Expected 30-day daily sales series');
+  const todayBar = salesDash.json.sales.daily[29];
+  assert.equal(todayBar.totalPhp, 30);
+  assert.equal(todayBar.count, 3);
   assert.ok(salesDash.json.portalUrl.startsWith('http://'));
-  console.log('PASS 11: Sales & Revenue tracker accurately sums ₱30 across 3 paid vouchers (excluding free gifts)');
+  console.log('PASS 11: Sales & Revenue tracker + 30-day daily chart accurately sums ₱30 across 3 paid vouchers');
 
   // 12. Max Pause Hold Days expiry
   const setHold = await req('/api/admin/settings', 'POST', { maxPauseHoldDays: 7 }, adminCookie);
@@ -395,10 +399,10 @@ try {
     const popupRedeem = await dReq('/api/portal/redeem', 'POST', {
       code: 'DEMO5H',
       clientMac: 'AA-BB-CC-11-22-05',
-      apMac: 'CC-BA-BD-50-50-DC',
+      apMac: 'AA-BB-CC-DD-EE-01',
       ssidName: 'Kendra Voucher WiFi',
       radioId: 0,
-      site: '6a6f28b1d12b1b4da2c112c9'
+      site: '660000000000000000000001'
     });
     assert.equal(popupRedeem.status, 200);
 
@@ -409,15 +413,15 @@ try {
     });
     assert.equal(chromeRedeem.status, 200);
     const savedRow = directSrv.db.prepare('SELECT ap_mac, ssid_name, radio_id, site FROM vouchers WHERE code = ?').get('DEMO10H');
-    assert.equal(savedRow.ap_mac, 'CC-BA-BD-50-50-DC');
+    assert.equal(savedRow.ap_mac, 'AA-BB-CC-DD-EE-01');
     assert.equal(savedRow.ssid_name, 'Kendra Voucher WiFi');
     assert.equal(savedRow.radio_id, 0);
-    assert.equal(savedRow.site, '6a6f28b1d12b1b4da2c112c9');
+    assert.equal(savedRow.site, '660000000000000000000001');
 
     // Also verify live Omada band-roaming retry (tries radioId 0, fails, retries radioId 1, succeeds)
     const triedRadios = [];
     directSrv.omada.mode = 'live';
-    directSrv.omada.resolveSiteKey = async (s) => s || '6a6f28b1d12b1b4da2c112c9';
+    directSrv.omada.resolveSiteKey = async (s) => s || '660000000000000000000001';
     directSrv.omada.authenticatedPost = async (_path, payload) => {
       triedRadios.push(payload.radioId);
       if (payload.radioId === 1) return { status: 200, json: { errorCode: 0, result: {} } };
@@ -425,9 +429,9 @@ try {
     };
     const bandRes = await directSrv.omada.authorizeClient({
       clientMac: 'AA-BB-CC-11-22-07',
-      apMac: 'CC-BA-BD-50-50-DC',
+      apMac: 'AA-BB-CC-DD-EE-01',
       ssidName: 'Kendra Voucher WiFi',
-      site: '6a6f28b1d12b1b4da2c112c9',
+      site: '660000000000000000000001',
       radioId: 0,
       radioIdInferred: true
     }, 3600);

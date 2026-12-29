@@ -23,6 +23,8 @@
   let lastQuickSellPlan = null;
   let editablePlans = [];
   let plansDirty = false;
+  let salesChartDays = 7;
+  let selectedChartDate = '';
   let alertTimer = null;
 
   function showAlert(msg, isError = false) {
@@ -109,6 +111,7 @@
       } else {
         planEl.innerHTML = '<span class="muted small" style="margin:0;">Paid voucher sales will appear here automatically as customers connect.</span>';
       }
+      renderSalesChart(data.sales.daily || []);
     }
 
     // Backup status
@@ -285,6 +288,62 @@
         </div>
       `;
     }).join('');
+  }
+
+  function renderSalesChart(dailyAll) {
+    const chartEl = document.getElementById('sales-chart');
+    const metaEl = document.getElementById('sales-chart-meta');
+    const detailEl = document.getElementById('sales-chart-detail');
+    if (!chartEl) return;
+
+    const slice = (dailyAll || []).slice(-salesChartDays);
+    if (!slice.length) {
+      chartEl.className = 'sales-chart';
+      chartEl.innerHTML = '<p class="muted small" style="margin:auto;text-align:center;">Restart backend once to load daily chart data.</p>';
+      metaEl.textContent = `Last ${salesChartDays} days`;
+      detailEl.hidden = true;
+      return;
+    }
+
+    const totalRange = slice.reduce((acc, d) => acc + Number(d.totalPhp || 0), 0);
+    const totalVouchers = slice.reduce((acc, d) => acc + Number(d.count || 0), 0);
+    const peak = Math.max(...slice.map((d) => Number(d.totalPhp || 0)), 0);
+    const avg = Math.round(totalRange / slice.length);
+    const scaleMax = Math.max(peak, 1);
+
+    metaEl.textContent = `Last ${slice.length} days · Total ${formatPhp(totalRange)} (${totalVouchers} vouchers) · Avg ${formatPhp(avg)}/day · Peak ${formatPhp(peak)}`;
+    chartEl.className = `sales-chart cols-${salesChartDays}`;
+
+    const lastIdx = slice.length - 1;
+    chartEl.innerHTML = slice.map((d, idx) => {
+      const val = Number(d.totalPhp || 0);
+      const pct = val > 0 ? Math.max(8, Math.round((val / scaleMax) * 100)) : 3;
+      const isToday = idx === lastIdx;
+      const isSelected = selectedChartDate === d.date;
+      const dayNum = d.date.slice(8);
+      const labelHtml = salesChartDays === 7
+        ? `${escapeHtml(d.shortDay)}<small>${escapeHtml(d.label)}</small>`
+        : salesChartDays === 14
+          ? `${escapeHtml(dayNum)}`
+          : (idx % 5 === 0 || isToday ? `${escapeHtml(dayNum)}` : '&nbsp;');
+      const tip = `${d.label} (${d.shortDay}): ${formatPhp(val)} · ${d.count} voucher(s)`;
+      return `
+        <button type="button" class="chart-col${isToday ? ' today' : ''}${isSelected ? ' selected' : ''}"
+                data-chart-date="${escapeHtml(d.date)}" title="${escapeHtml(tip)}" aria-label="${escapeHtml(tip)}">
+          <span class="chart-val${val === 0 ? ' zero' : ''}">${val > 0 ? formatPhp(val) : '—'}</span>
+          <span class="chart-bar-track">
+            <span class="chart-bar${val === 0 ? ' empty' : ''}" style="height:${pct}%"></span>
+          </span>
+          <span class="chart-lbl">${labelHtml}</span>
+        </button>
+      `;
+    }).join('');
+
+    const activeDay = slice.find((d) => d.date === selectedChartDate) || slice[lastIdx];
+    if (activeDay) {
+      detailEl.hidden = false;
+      detailEl.textContent = `${activeDay.label} (${activeDay.shortDay}): ${formatPhp(activeDay.totalPhp)} across ${activeDay.count} paid voucher(s)`;
+    }
   }
 
   function renderQuickSellButtons(plans, vouchers) {
@@ -757,6 +816,51 @@
   voucherSearchInput.addEventListener('input', renderVouchers);
   logSearchInput.addEventListener('input', renderLogs);
   logFilterSelect.addEventListener('change', renderLogs);
+
+  // Daily Sales Chart range toggle, bar tap detail, and CSV download
+  const salesRangeGroup = document.getElementById('sales-range-group');
+  if (salesRangeGroup) {
+    salesRangeGroup.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-days]');
+      if (!btn) return;
+      salesChartDays = Number(btn.dataset.days) || 7;
+      salesRangeGroup.querySelectorAll('.seg-btn').forEach((b) => b.classList.toggle('active', b === btn));
+      if (dashData && dashData.sales) renderSalesChart(dashData.sales.daily || []);
+    });
+  }
+  const salesChartEl = document.getElementById('sales-chart');
+  if (salesChartEl) {
+    salesChartEl.addEventListener('click', (e) => {
+      const col = e.target.closest('[data-chart-date]');
+      if (!col || !dashData?.sales?.daily) return;
+      selectedChartDate = col.dataset.chartDate;
+      renderSalesChart(dashData.sales.daily);
+    });
+  }
+  const exportCsvBtn = document.getElementById('btn-export-sales-csv');
+  if (exportCsvBtn) {
+    exportCsvBtn.addEventListener('click', () => {
+      const rows = (dashData?.sales?.daily || []).slice(-salesChartDays);
+      if (!rows.length) {
+        showAlert('No daily sales data available yet.', true);
+        return;
+      }
+      const lines = ['Date,Day,Vouchers,Sales_PHP'];
+      for (const r of rows) {
+        lines.push(`${r.date},${r.shortDay},${r.count},${r.totalPhp}`);
+      }
+      const blob = new Blob([lines.join('\n') + '\n'], { type: 'text/csv;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `kendra-daily-sales-${salesChartDays}d.csv`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      showAlert(`Downloaded ${salesChartDays}-day sales CSV.`);
+    });
+  }
 
   // Voucher format selector & live sample preview
   const genFormatEl = document.getElementById('gen-format');
