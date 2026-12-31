@@ -179,15 +179,52 @@ export class PauseEngine {
       `)
       .get();
 
+    const dbComboRows = this.db
+      .prepare(`
+        SELECT ap_mac, ssid_name, radio_id, MAX(activated_at) AS last_used
+        FROM vouchers
+        WHERE ap_mac IS NOT NULL AND ap_mac != ''
+        GROUP BY ap_mac, ssid_name, radio_id
+        ORDER BY last_used DESC
+        LIMIT 12
+      `)
+      .all();
+
+    const envApList = String(this.omadaDefaults.omadaApMac || '')
+      .split(',')
+      .map((s) => normalizeMac(s))
+      .filter(Boolean);
+    const envSsidList = String(this.omadaDefaults.omadaSsid || '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+
+    const knownApMacs = [];
+    for (const m of [...envApList, ...dbComboRows.map((r) => normalizeMac(r.ap_mac))]) {
+      if (m && !knownApMacs.includes(m)) knownApMacs.push(m);
+    }
+    const knownSsids = [];
+    for (const s of [...envSsidList, ...dbComboRows.map((r) => String(r.ssid_name || '').trim())]) {
+      if (s && !knownSsids.includes(s)) knownSsids.push(s);
+    }
+    const knownCombos = dbComboRows.map((r) => ({
+      apMac: normalizeMac(r.ap_mac),
+      ssidName: String(r.ssid_name || '').trim() || knownSsids[0] || '',
+      radioId: r.radio_id !== null && r.radio_id !== undefined ? Number(r.radio_id) : 0
+    })).filter((c) => c.apMac);
+
     const envRadio = this.omadaDefaults.omadaRadioId;
     const parsedEnvRadio = envRadio !== undefined && envRadio !== null && envRadio !== '' && !Number.isNaN(Number(envRadio))
       ? Number(envRadio)
       : undefined;
 
     return {
-      apMac: normalizeMac(this.omadaDefaults.omadaApMac || '') || (row?.ap_mac || ''),
+      apMac: knownApMacs[0] || (row?.ap_mac || ''),
+      knownApMacs,
+      knownSsids,
+      knownCombos,
       gatewayMac: row?.gateway_mac || '',
-      ssidName: (this.omadaDefaults.omadaSsid || '').trim() || (row?.ssid_name || ''),
+      ssidName: knownSsids[0] || (row?.ssid_name || ''),
       radioId: parsedEnvRadio !== undefined ? parsedEnvRadio : (row?.radio_id !== null && row?.radio_id !== undefined ? Number(row.radio_id) : 0),
       vid: row?.vid !== null && row?.vid !== undefined ? Number(row.vid) : undefined,
       site: row?.site || ''
@@ -196,7 +233,8 @@ export class PauseEngine {
 
   /**
    * Fill missing Omada extPortal/auth parameters (site key, apMac, ssidName, radioId)
-   * when a customer opens the portal directly in Chrome without Omada's query params.
+   * when a customer opens the portal directly in Chrome without Omada's query params
+   * or roams between multiple EAPs / split 2.4G & 5G SSIDs.
    */
   enrichOmadaContext(incoming = {}, voucher = null) {
     const mac = normalizeMac(incoming.clientMac || voucher?.assigned_mac || '');
@@ -207,23 +245,45 @@ export class PauseEngine {
     const hasVal = (v) => v !== undefined && v !== null && v !== '';
     const pick = (...vals) => vals.find(hasVal);
 
-    const apMac = normalizeMac(pick(incoming.apMac, voucher?.ap_mac, freshCached?.apMac, defaults.apMac) || '');
-    const gatewayMac = normalizeMac(pick(incoming.gatewayMac, voucher?.gateway_mac, freshCached?.gatewayMac, defaults.gatewayMac) || '');
-    const ssidName = pick(incoming.ssidName, voucher?.ssid_name, freshCached?.ssidName, defaults.ssidName) || '';
-    const site = pick(incoming.site, voucher?.site, freshCached?.site, defaults.site) || '';
-    const vid = pick(incoming.vid, voucher?.vid, freshCached?.vid, defaults.vid);
+    const apMac = normalizeMac(pick(incoming.apMac, freshCached?.apMac, voucher?.ap_mac, defaults.apMac) || '');
+    const gatewayMac = normalizeMac(pick(incoming.gatewayMac, freshCached?.gatewayMac, voucher?.gateway_mac, defaults.gatewayMac) || '');
+    const ssidName = pick(incoming.ssidName, freshCached?.ssidName, voucher?.ssid_name, defaults.ssidName) || '';
+    const site = pick(incoming.site, freshCached?.site, voucher?.site, defaults.site) || '';
+    const vid = pick(incoming.vid, freshCached?.vid, voucher?.vid, defaults.vid);
 
-    const explicitRadio = pick(incoming.radioId, voucher?.radio_id, freshCached?.radioId);
+    const explicitRadio = pick(incoming.radioId, freshCached?.radioId, voucher?.radio_id);
     const radioId = hasVal(explicitRadio) ? Number(explicitRadio) : (apMac ? Number(defaults.radioId ?? 0) : undefined);
-    // Allow automatic band fallback (2.4 GHz <-> 5 GHz) whenever the live request didn't supply radioId
+    // Allow automatic band + multi-AP + multi-SSID fallback whenever the live request didn't supply them
     const radioIdInferred = !hasVal(incoming.radioId) && Boolean(apMac);
+    const apMacCandidates = [];
+    if (apMac) apMacCandidates.push(apMac);
+    if (!hasVal(incoming.apMac)) {
+      for (const cand of [freshCached?.apMac, voucher?.ap_mac, ...defaults.knownApMacs]) {
+        const norm = normalizeMac(cand || '');
+        if (norm && !apMacCandidates.includes(norm)) apMacCandidates.push(norm);
+      }
+    }
+    const ssidCandidates = [];
+    if (ssidName) ssidCandidates.push(ssidName);
+    if (!hasVal(incoming.ssidName)) {
+      for (const s of [freshCached?.ssidName, voucher?.ssid_name, ...defaults.knownSsids]) {
+        const clean = String(s || '').trim();
+        if (clean && !ssidCandidates.includes(clean)) ssidCandidates.push(clean);
+      }
+    }
+    const comboCandidates = (!hasVal(incoming.apMac) || !hasVal(incoming.ssidName) || !hasVal(incoming.radioId))
+      ? defaults.knownCombos
+      : [];
 
     return {
       clientMac: mac,
       clientIp: incoming.clientIp || null,
       apMac: apMac || undefined,
-      gatewayMac: gatewayMac || undefined,
+      apMacCandidates,
       ssidName: ssidName || undefined,
+      ssidCandidates,
+      comboCandidates,
+      gatewayMac: gatewayMac || undefined,
       radioId,
       radioIdInferred,
       vid: hasVal(vid) ? Number(vid) : undefined,
@@ -527,6 +587,8 @@ export class PauseEngine {
         const remainingSeconds = Math.max(1, Math.ceil(((voucher.expires_at || 0) - now) / 1000));
         const authCtx = this.enrichOmadaContext({ ...ctx, clientMac: mac }, voucher);
         const omadaRes = await this.omada.authorizeClient(authCtx, remainingSeconds);
+        if (omadaRes?.apMac) authCtx.apMac = omadaRes.apMac;
+        if (omadaRes?.ssidName) authCtx.ssidName = omadaRes.ssidName;
         if (omadaRes?.radioId !== undefined) authCtx.radioId = omadaRes.radioId;
         this.saveClientContext(voucher.code, authCtx);
         return {
@@ -554,6 +616,8 @@ export class PauseEngine {
 
         // Authorize on Omada first so we don't burn a voucher if Omada fails
         const omadaRes = await this.omada.authorizeClient(authCtx, remainingSeconds);
+        if (omadaRes?.apMac) authCtx.apMac = omadaRes.apMac;
+        if (omadaRes?.ssidName) authCtx.ssidName = omadaRes.ssidName;
         if (omadaRes?.radioId !== undefined) authCtx.radioId = omadaRes.radioId;
 
         const upd = this.db.prepare(`
@@ -735,6 +799,8 @@ export class PauseEngine {
 
     const omadaCtx = this.mergeStoredContext(voucher, { ...ctx, clientMac: mac });
     const omadaRes = await this.omada.authorizeClient(omadaCtx, remainingSeconds);
+    if (omadaRes?.apMac) omadaCtx.apMac = omadaRes.apMac;
+    if (omadaRes?.ssidName) omadaCtx.ssidName = omadaRes.ssidName;
     if (omadaRes?.radioId !== undefined) omadaCtx.radioId = omadaRes.radioId;
 
     const upd = this.db.prepare(`

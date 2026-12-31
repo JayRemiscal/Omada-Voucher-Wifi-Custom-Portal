@@ -712,6 +712,46 @@ try {
   }
   console.log('PASS 30: Tiered Pause (₱5 continuous, ₱10+ or ₱10+ top-up unlocks Pause) verified');
 
+  // 31. Multi-AP + split 2.4G/5G Multi-SSID roaming & direct Chrome login fallback
+  const mapSrv = createPortalServer({
+    dbPath: path.join(tmpDir, 'multi-ap.db'),
+    omadaMode: 'demo',
+    omadaApMac: 'AA-BB-CC-DD-EE-01,AA-BB-CC-DD-EE-02',
+    omadaSsid: 'Kendra Voucher WiFi,Kendra Voucher WiFi 5G',
+    adminPath: '/admin',
+    counterPath: '/counter',
+    adminAllowIps: [],
+    adminPassword: 'map-password'
+  });
+  await new Promise((resolve) => mapSrv.server.listen(0, '127.0.0.1', resolve));
+  try {
+    const triedPairs = [];
+    mapSrv.omada.mode = 'live';
+    mapSrv.omada.resolveSiteKey = async (s) => s || '660000000000000000000001';
+    mapSrv.omada.authenticatedPost = async (_path, payload) => {
+      triedPairs.push(`${payload.apMac}|${payload.ssidName}|${payload.radioId}`);
+      // Simulate customer connected to 2nd AP (EAP225-Outdoor) on the split 5G SSID (radioId=1)
+      if (payload.apMac === 'AA-BB-CC-DD-EE-02' && payload.ssidName === 'Kendra Voucher WiFi 5G' && payload.radioId === 1) {
+        return { status: 200, json: { errorCode: 0, result: {} } };
+      }
+      return { status: 200, json: { errorCode: -41502, msg: 'Failed to authenticate.' } };
+    };
+
+    const enriched = mapSrv.engine.enrichOmadaContext({ clientMac: 'AA-BB-CC-77-00-01' });
+    assert.deepEqual(enriched.apMacCandidates, ['AA-BB-CC-DD-EE-01', 'AA-BB-CC-DD-EE-02']);
+    assert.deepEqual(enriched.ssidCandidates, ['Kendra Voucher WiFi', 'Kendra Voucher WiFi 5G']);
+
+    const roamRes = await mapSrv.omada.authorizeClient(enriched, 3600);
+    assert.equal(roamRes.ok, true);
+    assert.equal(roamRes.apMac, 'AA-BB-CC-DD-EE-02');
+    assert.equal(roamRes.ssidName, 'Kendra Voucher WiFi 5G');
+    assert.equal(roamRes.radioId, 1);
+    assert.ok(triedPairs.includes('AA-BB-CC-DD-EE-02|Kendra Voucher WiFi 5G|1'));
+  } finally {
+    await new Promise((resolve) => mapSrv.server.close(resolve));
+  }
+  console.log('PASS 31: Multi-AP & split 2.4G/5G Multi-SSID roaming fallback verified');
+
   // 9. Admin brute-force lockout after 5 wrong passwords (run last since it locks this IP)
   for (let i = 0; i < 5; i++) {
     const bad = await req('/api/admin/login', 'POST', { password: `wrong-${i}` });
@@ -721,7 +761,7 @@ try {
   assert.equal(locked.status, 429, 'Admin login should lock out after 5 failed attempts');
   console.log('PASS 9: Admin brute-force login lockout verified');
 
-  console.log('\nALL 30 SECURITY, ALERTS, TIERED PAUSE & COUNTER QR TESTS PASSED SUCCESSFULLY!');
+  console.log('\nALL 31 SECURITY, MULTI-AP, ALERTS, TIERED PAUSE & COUNTER QR TESTS PASSED SUCCESSFULLY!');
 } finally {
   await new Promise((resolve) => server.close(resolve));
   fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });

@@ -206,11 +206,17 @@ export class OmadaClient {
    */
   async authorizeClient(ctx, durationSeconds) {
     const secs = Math.max(1, Math.ceil(Number(durationSeconds) || 0));
+    const primaryRadio = ctx.radioId !== undefined && ctx.radioId !== null && ctx.radioId !== ''
+      ? Number(ctx.radioId)
+      : undefined;
+
     if (this.isDemo()) {
       return {
         ok: true,
         mode: 'demo',
-        radioId: ctx.radioId !== undefined && ctx.radioId !== null && ctx.radioId !== '' ? Number(ctx.radioId) : undefined,
+        apMac: ctx.apMac || undefined,
+        ssidName: ctx.ssidName || undefined,
+        radioId: primaryRadio,
         message: `[DEMO] Authorized ${ctx.clientMac} for ${secs}s`
       };
     }
@@ -218,16 +224,16 @@ export class OmadaClient {
     const siteKey = await this.resolveSiteKey(ctx.site);
     const timeVal = this.timeUnit === 'sec' ? secs : secs * 1000;
 
-    const sendAuth = async (radioIdOverride) => {
+    const sendAuth = async (apMacOverride, ssidOverride, radioIdOverride) => {
       const payload = {
         clientMac: ctx.clientMac,
         site: siteKey,
         time: timeVal,
         authType: 4
       };
-      if (ctx.apMac) payload.apMac = ctx.apMac;
+      if (apMacOverride) payload.apMac = apMacOverride;
       if (ctx.gatewayMac) payload.gatewayMac = ctx.gatewayMac;
-      if (ctx.ssidName) payload.ssidName = ctx.ssidName;
+      if (ssidOverride) payload.ssidName = ssidOverride;
       if (radioIdOverride !== undefined && radioIdOverride !== null && radioIdOverride !== '') {
         payload.radioId = Number(radioIdOverride);
       }
@@ -237,29 +243,70 @@ export class OmadaClient {
       return this.authenticatedPost('/api/v2/hotspot/extPortal/auth', payload);
     };
 
-    const primaryRadio = ctx.radioId !== undefined && ctx.radioId !== null && ctx.radioId !== ''
-      ? Number(ctx.radioId)
-      : undefined;
+    const triedKeys = new Set();
+    const attempt = async (ap, ssid, radio) => {
+      const key = `${ap || ''}|${ssid || ''}|${radio ?? ''}`;
+      if (triedKeys.has(key)) return null;
+      triedKeys.add(key);
+      return sendAuth(ap, ssid, radio);
+    };
 
-    let res = await sendAuth(primaryRadio);
-    if (res.status === 200 && res.json && res.json.errorCode === 0) {
-      return { ok: true, mode: 'live', radioId: primaryRadio, result: res.json.result };
+    let res = await attempt(ctx.apMac, ctx.ssidName, primaryRadio);
+    if (res && res.status === 200 && res.json && res.json.errorCode === 0) {
+      return { ok: true, mode: 'live', apMac: ctx.apMac, ssidName: ctx.ssidName, radioId: primaryRadio, result: res.json.result };
     }
 
-    // If radioId was inferred (e.g. direct Chrome visit without Omada query params) and the
-    // phone is connected on another Wi-Fi band (2.4 GHz=0, 5 GHz=1, 6 GHz=2), retry cleanly.
-    if (ctx.apMac && ctx.radioIdInferred) {
-      const candidates = [0, 1, 2].filter((r) => r !== primaryRadio);
-      for (const altRadio of candidates) {
-        const retryRes = await sendAuth(altRadio);
+    // 1. Try verified (apMac, ssidName, radioId) combos learned from Omada logins (fast path for split 2.4G / 5G SSIDs)
+    if (Array.isArray(ctx.comboCandidates)) {
+      for (const combo of ctx.comboCandidates) {
+        const retryRes = await attempt(combo.apMac, combo.ssidName, combo.radioId);
+        if (!retryRes) continue;
         if (retryRes.status === 200 && retryRes.json && retryRes.json.errorCode === 0) {
-          return { ok: true, mode: 'live', radioId: altRadio, result: retryRes.json.result };
+          return { ok: true, mode: 'live', apMac: combo.apMac, ssidName: combo.ssidName, radioId: combo.radioId, result: retryRes.json.result };
         }
         res = retryRes;
       }
     }
 
-    const errMsg = res.json?.msg || `Omada error ${res.json?.errorCode ?? res.status}`;
+    // 2. Fallback across known APs, SSIDs, and Wi-Fi bands (2.4 GHz=0, 5 GHz=1, 6 GHz=2)
+    const apList = [];
+    if (ctx.apMac) apList.push(ctx.apMac);
+    if (Array.isArray(ctx.apMacCandidates)) {
+      for (const cand of ctx.apMacCandidates) {
+        if (cand && !apList.includes(cand)) apList.push(cand);
+      }
+    }
+    const ssidList = [];
+    if (ctx.ssidName) ssidList.push(ctx.ssidName);
+    if (Array.isArray(ctx.ssidCandidates)) {
+      for (const s of ctx.ssidCandidates) {
+        if (s && !ssidList.includes(s)) ssidList.push(s);
+      }
+    }
+    if (!ssidList.length) ssidList.push(undefined);
+
+    if (apList.length > 0) {
+      const radioOrder = primaryRadio !== undefined
+        ? [primaryRadio, ...[0, 1, 2].filter((r) => r !== primaryRadio)]
+        : [0, 1, 2];
+
+      for (let apIdx = 0; apIdx < apList.length; apIdx++) {
+        const tryAp = apList[apIdx];
+        const radiosToTry = (apIdx === 0 && !ctx.radioIdInferred && ssidList.length <= 1) ? [] : radioOrder;
+        for (const trySsid of ssidList) {
+          for (const tryRadio of radiosToTry) {
+            const retryRes = await attempt(tryAp, trySsid, tryRadio);
+            if (!retryRes) continue;
+            if (retryRes.status === 200 && retryRes.json && retryRes.json.errorCode === 0) {
+              return { ok: true, mode: 'live', apMac: tryAp, ssidName: trySsid, radioId: tryRadio, result: retryRes.json.result };
+            }
+            res = retryRes;
+          }
+        }
+      }
+    }
+
+    const errMsg = res?.json?.msg || `Omada error ${res?.json?.errorCode ?? res?.status}`;
     throw new Error(`Omada authorize failed: ${errMsg}`);
   }
 
