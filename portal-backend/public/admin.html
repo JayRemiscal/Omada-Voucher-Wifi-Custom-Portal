@@ -58,6 +58,7 @@
                 <button type="button" class="nav-tab" role="tab" aria-selected="false" data-tab="sessions">
                     Sessions &amp; Logs
                     <span class="tab-badge" id="tab-badge-sessions">0</span>
+                    <span class="tab-badge msg-badge" id="tab-badge-messages" hidden>💬 0</span>
                     <span class="tab-badge alert-badge" id="tab-badge-alerts" hidden>0</span>
                 </button>
                 <button type="button" class="nav-tab" role="tab" aria-selected="false" data-tab="vouchers">
@@ -79,6 +80,16 @@
                 <div class="actions-cell">
                     <button type="button" id="btn-view-alerts" class="btn danger small">View Alerts</button>
                     <button type="button" id="btn-ack-all-bar" class="btn ghost small">Dismiss All</button>
+                </div>
+            </div>
+            <div id="customer-msg-bar" class="cust-msg-bar" hidden role="status">
+                <div class="sec-alert-copy">
+                    <strong id="cust-msg-title">💬 New Customer Message</strong>
+                    <span id="cust-msg-preview"></span>
+                </div>
+                <div class="actions-cell">
+                    <button type="button" id="btn-view-messages" class="btn primary small">Open Inbox</button>
+                    <button type="button" id="btn-read-all-bar" class="btn ghost small">Mark All Read</button>
                 </div>
             </div>
             <div id="dash-alert" class="alert" hidden></div>
@@ -170,6 +181,10 @@
                         <span class="stat-label">Total Paused Time Saved</span>
                         <strong class="stat-num teal" id="stat-paused-saved">0s</strong>
                     </div>
+                    <div class="stat-card">
+                        <span class="stat-label">1st-Time Trials / Suki Rewards</span>
+                        <strong class="stat-num" id="stat-trials-suki">0 / 0</strong>
+                    </div>
                 </section>
             </div>
 
@@ -204,6 +219,30 @@
                     </div>
                 </section>
 
+                <!-- CUSTOMER MESSAGES & FEEDBACK INBOX -->
+                <section class="card" id="messages-card">
+                    <div class="section-head">
+                        <div>
+                            <h2>Customer Messages &amp; Feedback</h2>
+                            <p class="muted small" style="margin:2px 0 0;">Direct notes sent from the portal (works even offline before login). Replies appear right on the customer&rsquo;s portal.</p>
+                        </div>
+                        <div class="actions-cell">
+                            <select id="msg-filter" class="filter-select">
+                                <option value="all">All Messages</option>
+                                <option value="unread">Unread Only</option>
+                                <option value="buy">Buy Voucher</option>
+                                <option value="issue">Slow / Issue</option>
+                                <option value="feedback">Feedback</option>
+                                <option value="suggestion">Suggestion</option>
+                            </select>
+                            <button type="button" id="btn-read-all-card" class="btn ghost small" hidden>Mark All Read</button>
+                        </div>
+                    </div>
+                    <div id="messages-list" class="messages-list">
+                        <p class="muted small" style="margin:0;">No customer messages or feedback yet.</p>
+                    </div>
+                </section>
+
                 <!-- SECURITY & VOUCHER-SHARING ALERTS -->
                 <section class="card" id="alerts-card">
                     <div class="section-head">
@@ -227,6 +266,8 @@
                             <select id="log-filter" class="filter-select">
                                 <option value="all">All Actions</option>
                                 <option value="activate">Activate</option>
+                                <option value="trial">Free Trial</option>
+                                <option value="suki_reward">Suki Reward</option>
                                 <option value="pause">Pause</option>
                                 <option value="resume">Resume</option>
                                 <option value="topup">Top-Up</option>
@@ -234,6 +275,7 @@
                                 <option value="unbind">Unbind</option>
                                 <option value="share_blocked">Share Blocked</option>
                                 <option value="double_gift">Double Gift</option>
+                                <option value="double_trial">Repeat Trial</option>
                                 <option value="expire">Expire</option>
                                 <option value="revoke">Revoke</option>
                             </select>
@@ -435,6 +477,40 @@
                                 <label class="field">
                                     <span>Banner Message</span>
                                     <input type="text" id="set-banner-text" maxlength="160" placeholder="e.g. Promo: ₱20 = 24 hours today!">
+                                </label>
+                            </div>
+                            <hr class="divider">
+                            <label class="toggle-row">
+                                <input type="checkbox" id="set-trial-enabled">
+                                <span>First-Time Free Trial (brand-new devices only)</span>
+                            </label>
+                            <div class="row-2">
+                                <label class="field">
+                                    <span>Trial Minutes</span>
+                                    <input type="number" id="set-trial-minutes" min="1" max="120" value="15">
+                                </label>
+                                <div class="field">
+                                    <span>Eligibility</span>
+                                    <span class="muted small" style="margin:6px 0 0;">Hidden for any existing device MAC</span>
+                                </div>
+                            </div>
+                            <hr class="divider">
+                            <label class="toggle-row">
+                                <input type="checkbox" id="set-suki-enabled">
+                                <span>Enable Suki Stamp Card Loyalty Rewards</span>
+                            </label>
+                            <div class="row-3">
+                                <label class="field">
+                                    <span>Stamps Needed</span>
+                                    <input type="number" id="set-suki-target" min="2" max="20" value="5">
+                                </label>
+                                <label class="field">
+                                    <span>Free Bonus (mins)</span>
+                                    <input type="number" id="set-suki-reward-mins" min="10" max="1440" value="120">
+                                </label>
+                                <label class="field">
+                                    <span>Min Price (₱)</span>
+                                    <input type="number" id="set-suki-min-price" min="1" max="9999" value="5">
                                 </label>
                             </div>
                             <button type="submit" class="btn primary">Save Settings</button>

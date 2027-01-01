@@ -752,6 +752,190 @@ try {
   }
   console.log('PASS 31: Multi-AP & split 2.4G/5G Multi-SSID roaming fallback verified');
 
+  // 32. First-Time 15-Minute Free Trial (strictly brand-new devices only; blocks existing devices & pausing)
+  const trSrv = createPortalServer({
+    dbPath: path.join(tmpDir, 'trial-suki.db'),
+    omadaMode: 'demo',
+    adminPath: '/admin',
+    counterPath: '/counter',
+    adminAllowIps: [],
+    adminPassword: 'ts-password'
+  });
+  await new Promise((resolve) => trSrv.server.listen(0, '127.0.0.1', resolve));
+  const trBase = `http://127.0.0.1:${trSrv.server.address().port}`;
+  try {
+    const tsReq = async (urlPath, method = 'GET', body = null, cookie = '') => {
+      const headers = { Accept: 'application/json' };
+      if (cookie) headers.Cookie = cookie;
+      if (body) {
+        headers['Content-Type'] = 'application/json';
+        headers.Origin = trBase;
+      }
+      const r = await fetch(`${trBase}${urlPath}`, { method, headers, body: body ? JSON.stringify(body) : undefined });
+      return { status: r.status, headers: r.headers, json: await r.json() };
+    };
+    const tsLogin = await tsReq('/api/admin/login', 'POST', { password: 'ts-password' });
+    const tsCookie = tsLogin.headers.get('set-cookie').split(';')[0];
+
+    // Existing device (redeemed a paid voucher earlier) MUST NOT be eligible for the 15-min trial
+    const existingMac = 'AA-BB-CC-88-00-01';
+    assert.equal((await tsReq('/api/portal/redeem', 'POST', { code: 'DEMO5H', clientMac: existingMac })).status, 200);
+    // Even after revoking its voucher, pause_logs + vouchers history keeps it ineligible forever
+    assert.equal((await tsReq('/api/admin/session/revoke', 'POST', { code: 'DEMO5H' }, tsCookie)).status, 200);
+    const existingState = await tsReq(`/api/portal/state?clientMac=${existingMac}`);
+    assert.equal(existingState.json.trial.eligible, false, 'Existing device must not see first-time trial');
+    assert.equal(existingState.json.trial.showButton, false);
+    const existingClaim = await tsReq('/api/portal/trial/claim', 'POST', { clientMac: existingMac });
+    assert.equal(existingClaim.status, 403, 'Existing device must be rejected from claiming trial');
+
+    // Brand-new device IS eligible and gets 15 minutes immediately (continuous / non-pausable, 0 Suki stamps)
+    const brandNewMac = 'AA-BB-CC-88-00-02';
+    const newState = await tsReq(`/api/portal/state?clientMac=${brandNewMac}`);
+    assert.equal(newState.json.trial.eligible, true);
+    assert.equal(newState.json.trial.showButton, true);
+    assert.equal(newState.json.trial.minutes, 15);
+
+    const claimTrial = await tsReq('/api/portal/trial/claim', 'POST', { clientMac: brandNewMac });
+    assert.equal(claimTrial.status, 200);
+    assert.equal(claimTrial.json.action, 'trial');
+    assert.equal(claimTrial.json.session.durationSeconds, 15 * 60);
+    assert.equal(claimTrial.json.session.canPause, false, 'Free trial must not be pausable');
+    assert.equal(claimTrial.json.suki.stamps, 0, 'Free trial must not award a Suki stamp');
+    assert.equal((await tsReq('/api/portal/pause', 'POST', { clientMac: brandNewMac })).status, 403);
+
+    // After trial expires/revoked, same device cannot claim a 2nd trial
+    assert.equal((await tsReq('/api/admin/session/revoke', 'POST', { code: claimTrial.json.code }, tsCookie)).status, 200);
+    const secondTrial = await tsReq('/api/portal/trial/claim', 'POST', { clientMac: brandNewMac });
+    assert.equal(secondTrial.status, 403, 'Device must never get a second trial');
+
+    // 33. Suki Stamp Card Loyalty Rewards (stamps, anti-duplicate, extend active session, fresh activation, carryover)
+    const setSuki = await tsReq('/api/admin/settings', 'POST', {
+      sukiEnabled: true,
+      sukiTargetStamps: 3,
+      sukiRewardMinutes: 60,
+      sukiMinPricePhp: 5
+    }, tsCookie);
+    assert.equal(setSuki.status, 200);
+    assert.equal(setSuki.json.settings.sukiTargetStamps, 3);
+    assert.equal(setSuki.json.settings.sukiRewardMinutes, 60);
+
+    // Generate 5 paid ₱5 vouchers and 1 free ₱0 test voucher
+    const genPaid = await tsReq('/api/admin/vouchers/generate', 'POST', {
+      count: 5, durationMinutes: 60, pricePhp: 5, note: 'Suki test paid'
+    }, tsCookie);
+    const paidCodes = genPaid.json.vouchers.map((v) => v.code);
+    const genFree = await tsReq('/api/admin/vouchers/generate', 'POST', {
+      count: 1, durationMinutes: 30, pricePhp: 0, note: 'Free test'
+    }, tsCookie);
+    const freeCode = genFree.json.vouchers[0].code;
+
+    const sukiMac = 'AA-BB-CC-88-00-03';
+    // Free ₱0 voucher gives 0 stamps
+    const rFree = await tsReq('/api/portal/redeem', 'POST', { code: freeCode, clientMac: sukiMac });
+    assert.equal(rFree.status, 200);
+    assert.equal(rFree.json.suki.stamps, 0);
+    assert.equal((await tsReq('/api/admin/session/revoke', 'POST', { code: freeCode }, tsCookie)).status, 200);
+
+    // Paid #1 -> 1/3 stamps
+    const r1 = await tsReq('/api/portal/redeem', 'POST', { code: paidCodes[0], clientMac: sukiMac });
+    assert.equal(r1.status, 200);
+    assert.equal(r1.json.suki.stamps, 1);
+
+    // Unbind & re-redeem Paid #1 -> MUST stay 1/3 (cannot farm 2 stamps from 1 voucher!)
+    assert.equal((await tsReq('/api/admin/session/unbind', 'POST', { code: paidCodes[0] }, tsCookie)).status, 200);
+    const r1Again = await tsReq('/api/portal/redeem', 'POST', { code: paidCodes[0], clientMac: sukiMac });
+    assert.equal(r1Again.status, 200);
+    assert.equal(r1Again.json.suki.stamps, 1, 'Re-redeeming unbound voucher must NOT award duplicate stamp');
+
+    // Trying to claim before 3 stamps fails (400)
+    assert.equal((await tsReq('/api/portal/suki/claim', 'POST', { clientMac: sukiMac })).status, 400);
+
+    // Paid #2, #3, #4 via top-up -> 4/3 stamps (1 surplus carryover!)
+    assert.equal((await tsReq('/api/portal/topup', 'POST', { code: paidCodes[1], clientMac: sukiMac })).json.suki.stamps, 2);
+    const r3 = await tsReq('/api/portal/topup', 'POST', { code: paidCodes[2], clientMac: sukiMac });
+    assert.equal(r3.json.suki.stamps, 3);
+    assert.equal(r3.json.suki.canClaim, true);
+    const r4 = await tsReq('/api/portal/topup', 'POST', { code: paidCodes[3], clientMac: sukiMac });
+    assert.equal(r4.json.suki.stamps, 4);
+
+    // Claim Suki Reward while ACTIVE -> extends live session by +60m and keeps 1 surplus stamp (4 - 3 = 1)!
+    const beforeRem = r4.json.session.remainingSeconds;
+    const claimActive = await tsReq('/api/portal/suki/claim', 'POST', { clientMac: sukiMac });
+    assert.equal(claimActive.status, 200);
+    assert.equal(claimActive.json.mode, 'extended');
+    assert.ok(claimActive.json.session.remainingSeconds >= beforeRem + 3590);
+    assert.equal(claimActive.json.suki.stamps, 1, 'Surplus stamp should carry over to next Suki card');
+    assert.equal(claimActive.json.suki.rewardsEarned, 1);
+
+    // End active session, add 2 more stamps (1 + 2 = 3), then claim Suki Reward from LOGIN screen (no active session)
+    assert.equal((await tsReq('/api/admin/session/revoke', 'POST', { code: paidCodes[0] }, tsCookie)).status, 200);
+    assert.equal((await tsReq('/api/portal/redeem', 'POST', { code: paidCodes[4], clientMac: sukiMac })).json.suki.stamps, 2);
+    assert.equal((await tsReq('/api/portal/topup', 'POST', { code: 'DEMO10H', clientMac: sukiMac })).json.suki.stamps, 3);
+    assert.equal((await tsReq('/api/admin/session/revoke', 'POST', { code: paidCodes[4] }, tsCookie)).status, 200);
+
+    const claimFresh = await tsReq('/api/portal/suki/claim', 'POST', { clientMac: sukiMac });
+    assert.equal(claimFresh.status, 200);
+    assert.equal(claimFresh.json.mode, 'activated');
+    assert.equal(claimFresh.json.session.durationSeconds, 60 * 60);
+    assert.equal(claimFresh.json.suki.stamps, 0);
+    assert.equal(claimFresh.json.suki.rewardsEarned, 2);
+
+    // Admin dashboard reports trialClaimsCount & sukiRewardsCount accurately
+    const dash = await tsReq('/api/admin/dashboard', 'GET', null, tsCookie);
+    assert.equal(dash.json.stats.trialClaimsCount, 1);
+    assert.equal(dash.json.stats.sukiRewardsCount, 2);
+
+    // 34. Customer Messages & Feedback Inbox (offline submit, per-MAC privacy, Admin 2-way reply, rate limit, delete)
+    const msgMacA = 'AA-BB-CC-99-00-01';
+    const msgMacB = 'AA-BB-CC-99-00-02';
+
+    const send1 = await tsReq('/api/portal/feedback', 'POST', {
+      clientMac: msgMacA,
+      senderName: 'Juan',
+      category: 'buy',
+      rating: 5,
+      message: 'Pa-buy po ng 10php voucher, nasa outdoor po ako.'
+    });
+    assert.equal(send1.status, 200);
+    assert.equal(send1.json.messages.length, 1);
+    const msgId = send1.json.id;
+
+    // Different device B must NOT see device A's private messages
+    const threadB = await tsReq(`/api/portal/feedback?clientMac=${msgMacB}`);
+    assert.equal(threadB.status, 200);
+    assert.equal(threadB.json.messages.length, 0, 'Other device must never see another customer messages');
+
+    // Admin sees 1 unread message and sends a reply
+    const dashBeforeReply = await tsReq('/api/admin/dashboard', 'GET', null, tsCookie);
+    assert.equal(dashBeforeReply.json.unreadMessageCount, 1);
+    assert.equal(dashBeforeReply.json.messages[0].sender_name, 'Juan');
+
+    const rep = await tsReq('/api/admin/feedback/reply', 'POST', {
+      id: msgId,
+      reply: 'Sige po! Eto code mo: TEST1234'
+    }, tsCookie);
+    assert.equal(rep.status, 200);
+    assert.equal(rep.json.unreadMessageCount, 0);
+
+    // Device A sees latestReplyAt in /api/portal/state and reads Admin's reply in /api/portal/feedback
+    const stateA = await tsReq(`/api/portal/state?clientMac=${msgMacA}`);
+    assert.ok(stateA.json.inbox.latestReplyAt > 0);
+    const threadA = await tsReq(`/api/portal/feedback?clientMac=${msgMacA}`);
+    assert.equal(threadA.json.messages[0].adminReply, 'Sige po! Eto code mo: TEST1234');
+
+    // Spam rate limit: 2nd and 3rd succeed, 4th within 10 mins is blocked with 429
+    assert.equal((await tsReq('/api/portal/feedback', 'POST', { clientMac: msgMacA, message: 'Message 2' })).status, 200);
+    assert.equal((await tsReq('/api/portal/feedback', 'POST', { clientMac: msgMacA, message: 'Message 3' })).status, 200);
+    assert.equal((await tsReq('/api/portal/feedback', 'POST', { clientMac: msgMacA, message: 'Spam 4' })).status, 429);
+
+    // Admin delete message works cleanly
+    const del = await tsReq('/api/admin/feedback/delete', 'POST', { id: msgId }, tsCookie);
+    assert.equal(del.status, 200);
+  } finally {
+    await new Promise((resolve) => trSrv.server.close(resolve));
+  }
+  console.log('PASS 32, 33 & 34: First-Time Trial, Suki Stamp Card & 2-Way Customer Messages Inbox verified');
+
   // 9. Admin brute-force lockout after 5 wrong passwords (run last since it locks this IP)
   for (let i = 0; i < 5; i++) {
     const bad = await req('/api/admin/login', 'POST', { password: `wrong-${i}` });
@@ -761,7 +945,7 @@ try {
   assert.equal(locked.status, 429, 'Admin login should lock out after 5 failed attempts');
   console.log('PASS 9: Admin brute-force login lockout verified');
 
-  console.log('\nALL 31 SECURITY, MULTI-AP, ALERTS, TIERED PAUSE & COUNTER QR TESTS PASSED SUCCESSFULLY!');
+  console.log('\nALL 34 SECURITY, MULTI-AP, TRIAL, SUKI LOYALTY, INBOX & COUNTER QR TESTS PASSED SUCCESSFULLY!');
 } finally {
   await new Promise((resolve) => server.close(resolve));
   fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });

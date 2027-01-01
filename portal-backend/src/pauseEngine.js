@@ -25,6 +25,7 @@ const VOUCHER_ALPHABETS = {
 };
 
 const VALID_CODE_FORMATS = new Set(['alphanumeric', 'numbers', 'letters', 'words', 'word-only']);
+const VALID_MESSAGE_CATEGORIES = new Set(['feedback', 'issue', 'buy', 'suggestion']);
 
 function buildRandomCode(format, length, prefix) {
   if (format === 'words') {
@@ -419,6 +420,7 @@ export class PauseEngine {
   }
 
   canVoucherPause(voucher, settings) {
+    if (voucher.pause_allowed === 0) return false;
     const minPrice = Number(settings?.minPausePricePhp || 0);
     if (minPrice <= 0) return true;
     if (voucher.pause_allowed === 1) return true;
@@ -661,10 +663,20 @@ export class PauseEngine {
           VALUES (?, ?, 'activate', 0, 0, ?, ?, ?)
         `).run(voucher.code, mac, remainingSeconds, expiresAt, now);
 
+        const stampRes = this.awardSukiStamp(mac, voucher.code, voucher.price_php, Boolean(voucher.is_gift), now);
+        let msg = `Connected! ${formatDuration(remainingSeconds)} Wi-Fi activated.`;
+        if (stampRes.awarded && stampRes.suki?.enabled) {
+          msg += stampRes.suki.canClaim
+            ? ` Suki Card FULL (${stampRes.suki.stamps}/${stampRes.suki.targetStamps}) — tap Claim FREE Bonus!`
+            : ` Suki Stamp ${stampRes.suki.stamps}/${stampRes.suki.targetStamps}!`;
+        }
+
         return {
           action: 'activated',
-          message: `Connected! ${formatDuration(remainingSeconds)} Wi-Fi activated.`,
+          message: msg,
           session: this.getClientSession(mac),
+          suki: stampRes.suki,
+          sukiStampAwarded: stampRes.awarded,
           omada: omadaRes
         };
       });
@@ -1004,12 +1016,22 @@ export class PauseEngine {
           throw err;
         }
 
+        const stampRes = this.awardSukiStamp(mac, topup.code, topup.price_php, Boolean(topup.is_gift), now);
+        let msg = `Added ${formatDuration(addedSeconds)} to your remaining Wi-Fi time!`;
+        if (stampRes.awarded && stampRes.suki?.enabled) {
+          msg += stampRes.suki.canClaim
+            ? ` Suki Card FULL (${stampRes.suki.stamps}/${stampRes.suki.targetStamps}) — tap Claim FREE Bonus!`
+            : ` Suki Stamp ${stampRes.suki.stamps}/${stampRes.suki.targetStamps}!`;
+        }
+
         return {
           action: 'topup',
           stackedCode: topup.code,
           addedSeconds,
-          message: `Added ${formatDuration(addedSeconds)} to your remaining Wi-Fi time!`,
+          message: msg,
           session: this.getClientSession(mac),
+          suki: stampRes.suki,
+          sukiStampAwarded: stampRes.awarded,
           omada: omadaRes
         };
       });
@@ -1146,6 +1168,461 @@ export class PauseEngine {
       try { this.db.exec('ROLLBACK'); } catch {}
       throw err;
     }
+  }
+
+  /**
+   * Check whether a device MAC has EVER connected / used any voucher, gift, trial, or stamp before.
+   * Ensures the First-Time Free Trial is strictly limited to genuinely brand-new devices.
+   */
+  hasDeviceHistory(rawMac) {
+    const mac = normalizeMac(rawMac);
+    if (!mac) return true;
+    if (this.db.prepare('SELECT 1 FROM trial_claims WHERE client_mac = ? LIMIT 1').get(mac)) return true;
+    if (this.db.prepare('SELECT 1 FROM vouchers WHERE assigned_mac = ? LIMIT 1').get(mac)) return true;
+    if (this.db.prepare('SELECT 1 FROM pause_logs WHERE client_mac = ? LIMIT 1').get(mac)) return true;
+    if (this.db.prepare('SELECT 1 FROM gift_claims WHERE client_mac = ? LIMIT 1').get(mac)) return true;
+    if (this.db.prepare('SELECT 1 FROM suki_stamps WHERE client_mac = ? LIMIT 1').get(mac)) return true;
+    return false;
+  }
+
+  /**
+   * Check eligibility for the First-Time Free Trial (brand-new devices only).
+   */
+  getTrialStatus(clientMac, clientIp = '', enforceIpCap = false) {
+    const settings = getSettings(this.db);
+    const mac = normalizeMac(clientMac);
+    const ip = String(clientIp || '').replace(/^::ffff:/, '').trim();
+    const base = {
+      enabled: settings.trialEnabled,
+      minutes: settings.trialMinutes,
+      eligible: false,
+      reason: 'disabled'
+    };
+    if (!settings.trialEnabled) return base;
+    if (!mac) return { ...base, reason: 'no_mac' };
+    if (this.hasDeviceHistory(mac)) return { ...base, reason: 'existing_device' };
+
+    if (enforceIpCap && ip && ip !== '127.0.0.1' && ip !== '::1') {
+      const recentIp = this.db
+        .prepare('SELECT 1 FROM trial_claims WHERE client_ip = ? AND claimed_at >= ? LIMIT 1')
+        .get(ip, Date.now() - 24 * 3600 * 1000);
+      if (recentIp) return { ...base, reason: 'ip_used_today' };
+    }
+
+    return { ...base, eligible: true, reason: 'eligible' };
+  }
+
+  /**
+   * Immediately activate a one-time free trial for a brand-new device (never seen before).
+   */
+  async claimFirstTimeTrial(ctx, enforceIpCap = false) {
+    const mac = normalizeMac(ctx.clientMac);
+    const ip = String(ctx.clientIp || '').replace(/^::ffff:/, '').trim();
+    if (!mac) {
+      throw Object.assign(new Error('Could not detect your device MAC address. Please reconnect to Wi-Fi and try again.'), { statusCode: 400 });
+    }
+
+    return this.withLock(`mac:${mac}`, async () => {
+      const now = Date.now();
+      this.expireStaleSessions(now);
+      const settings = getSettings(this.db);
+      if (!settings.trialEnabled) {
+        throw Object.assign(new Error('The first-time free trial is currently disabled.'), { statusCode: 403 });
+      }
+      if (this.hasDeviceHistory(mac)) {
+        throw Object.assign(
+          new Error(`The free ${settings.trialMinutes}-minute trial is only available for brand-new first-time devices.`),
+          { statusCode: 403 }
+        );
+      }
+
+      if (enforceIpCap && ip && ip !== '127.0.0.1' && ip !== '::1') {
+        const recentIp = this.db
+          .prepare('SELECT client_mac, voucher_code FROM trial_claims WHERE client_ip = ? AND claimed_at >= ? LIMIT 1')
+          .get(ip, now - 24 * 3600 * 1000);
+        if (recentIp) {
+          this.recordAlert({
+            alertType: 'double_trial_attempt',
+            voucherCode: recentIp.voucher_code || '',
+            ownerMac: recentIp.client_mac || '',
+            clientMac: mac,
+            clientIp: ip,
+            message: `Repeat trial attempt (same IP ${ip}): device ${mac} tried claiming a 2nd free trial within 24h after ${recentIp.client_mac}.`
+          });
+          this.db.prepare(`
+            INSERT INTO pause_logs (voucher_code, client_mac, action, paused_duration_seconds, added_seconds, remaining_seconds, new_expires_at, created_at)
+            VALUES (?, ?, 'double_trial', 0, 0, 0, NULL, ?)
+          `).run(recentIp.voucher_code || 'TRIAL', mac, now);
+          throw Object.assign(
+            new Error('A first-time free trial was already claimed from this connection today.'),
+            { statusCode: 429 }
+          );
+        }
+      }
+
+      const trialMinutes = settings.trialMinutes;
+      const trialSeconds = trialMinutes * 60;
+      const expiresAt = now + trialSeconds * 1000;
+
+      // Generate a unique TRIAL code
+      let trialCode = '';
+      for (let i = 0; i < 30; i++) {
+        const candidate = buildRandomCode('alphanumeric', 6, 'TRIAL');
+        if (!this.db.prepare('SELECT 1 FROM vouchers WHERE code = ?').get(candidate)) {
+          trialCode = candidate;
+          break;
+        }
+      }
+      if (!trialCode) {
+        throw Object.assign(new Error('Could not generate a trial session code. Please try again.'), { statusCode: 500 });
+      }
+
+      const authCtx = this.enrichOmadaContext({ ...ctx, clientMac: mac });
+      const omadaRes = await this.omada.authorizeClient(authCtx, trialSeconds);
+      if (omadaRes?.apMac) authCtx.apMac = omadaRes.apMac;
+      if (omadaRes?.ssidName) authCtx.ssidName = omadaRes.ssidName;
+      if (omadaRes?.radioId !== undefined) authCtx.radioId = omadaRes.radioId;
+
+      this.db.exec('BEGIN IMMEDIATE');
+      try {
+        if (this.hasDeviceHistory(mac)) {
+          this.db.exec('ROLLBACK');
+          throw Object.assign(
+            new Error(`The free ${trialMinutes}-minute trial is only available for brand-new first-time devices.`),
+            { statusCode: 403 }
+          );
+        }
+
+        this.db.prepare(`
+          INSERT INTO vouchers (
+            code, duration_seconds, price_php, note, is_gift, status,
+            assigned_mac, last_ip, ap_mac, gateway_mac, ssid_name, radio_id, vid, site,
+            activated_at, expires_at, paused_at, remaining_seconds,
+            total_paused_seconds, pause_count, valid_until, pause_allowed, created_at
+          ) VALUES (?, ?, 0, ?, 0, 'active', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, 0, 0, NULL, 0, ?)
+        `).run(
+          trialCode,
+          trialSeconds,
+          `First-Time Free Trial (${trialMinutes}m)`,
+          mac,
+          ip || null,
+          authCtx.apMac || null,
+          authCtx.gatewayMac || null,
+          authCtx.ssidName || null,
+          authCtx.radioId !== undefined && authCtx.radioId !== '' ? Number(authCtx.radioId) : null,
+          authCtx.vid !== undefined && authCtx.vid !== '' ? Number(authCtx.vid) : null,
+          authCtx.site || null,
+          now,
+          expiresAt,
+          trialSeconds,
+          now
+        );
+
+        this.db.prepare(`
+          INSERT INTO trial_claims (client_mac, voucher_code, claimed_at, client_ip)
+          VALUES (?, ?, ?, ?)
+        `).run(mac, trialCode, now, ip || null);
+
+        this.db.prepare(`
+          INSERT INTO pause_logs (voucher_code, client_mac, action, paused_duration_seconds, added_seconds, remaining_seconds, new_expires_at, created_at)
+          VALUES (?, ?, 'trial', 0, ?, ?, ?, ?)
+        `).run(trialCode, mac, trialSeconds, trialSeconds, expiresAt, now);
+
+        this.db.exec('COMMIT');
+      } catch (err) {
+        try { this.db.exec('ROLLBACK'); } catch {}
+        throw err;
+      }
+
+      return {
+        action: 'trial',
+        code: trialCode,
+        minutes: trialMinutes,
+        message: `Welcome to Kendra WiFi! Your free ${trialMinutes}-minute trial is now active.`,
+        session: this.getClientSession(mac),
+        suki: this.getSukiStatus(mac),
+        omada: omadaRes
+      };
+    });
+  }
+
+  /**
+   * Read a device's Suki Loyalty Stamp Card progress.
+   */
+  getSukiStatus(clientMac) {
+    const settings = getSettings(this.db);
+    const mac = normalizeMac(clientMac);
+    const targetStamps = settings.sukiTargetStamps;
+    const rewardMinutes = settings.sukiRewardMinutes;
+    const minPricePhp = settings.sukiMinPricePhp;
+
+    if (!settings.sukiEnabled) {
+      return {
+        enabled: false,
+        stamps: 0,
+        targetStamps,
+        rewardMinutes,
+        minPricePhp,
+        canClaim: false,
+        remainingToReward: targetStamps,
+        rewardsEarned: 0
+      };
+    }
+
+    if (!mac) {
+      return {
+        enabled: true,
+        stamps: 0,
+        targetStamps,
+        rewardMinutes,
+        minPricePhp,
+        canClaim: false,
+        remainingToReward: targetStamps,
+        rewardsEarned: 0
+      };
+    }
+
+    const stamps = this.db
+      .prepare('SELECT COUNT(*) AS n FROM suki_stamps WHERE client_mac = ? AND redeemed_reward_id IS NULL')
+      .get(mac).n;
+    const rewardsEarned = this.db
+      .prepare('SELECT COUNT(*) AS n FROM suki_rewards WHERE client_mac = ?')
+      .get(mac).n;
+
+    return {
+      enabled: true,
+      stamps,
+      targetStamps,
+      rewardMinutes,
+      minPricePhp,
+      canClaim: stamps >= targetStamps,
+      remainingToReward: Math.max(0, targetStamps - stamps),
+      rewardsEarned
+    };
+  }
+
+  /**
+   * Award 1 Suki stamp for a paid voucher activation/top-up (UNIQUE on voucher_code prevents duplicates).
+   */
+  awardSukiStamp(rawMac, voucherCode, pricePhp, isGift = false, now = Date.now()) {
+    const settings = getSettings(this.db);
+    const mac = normalizeMac(rawMac);
+    if (!settings.sukiEnabled || !mac || isGift || Number(pricePhp || 0) < settings.sukiMinPricePhp) {
+      return { awarded: false, suki: this.getSukiStatus(mac) };
+    }
+    const res = this.db.prepare(`
+      INSERT OR IGNORE INTO suki_stamps (client_mac, voucher_code, price_php, redeemed_reward_id, created_at)
+      VALUES (?, ?, ?, NULL, ?)
+    `).run(mac, String(voucherCode || ''), Math.floor(Number(pricePhp || 0)), now);
+
+    return { awarded: res.changes === 1, suki: this.getSukiStatus(mac) };
+  }
+
+  /**
+   * Redeem a full Suki Stamp Card for free bonus Wi-Fi time:
+   * - If the device already has an active/paused session -> extends it directly!
+   * - If the device has no active session -> activates a fresh free SUKI reward session immediately!
+   */
+  async claimSukiReward(ctx) {
+    const mac = normalizeMac(ctx.clientMac);
+    const ip = String(ctx.clientIp || '').replace(/^::ffff:/, '').trim();
+    if (!mac) {
+      throw Object.assign(new Error('Could not detect your device MAC address.'), { statusCode: 400 });
+    }
+
+    return this.withLock(`mac:${mac}`, async () => {
+      const now = Date.now();
+      this.expireStaleSessions(now);
+      const settings = getSettings(this.db);
+      if (!settings.sukiEnabled) {
+        throw Object.assign(new Error('Suki Stamp Card rewards are currently disabled.'), { statusCode: 403 });
+      }
+
+      const target = settings.sukiTargetStamps;
+      const rewardMinutes = settings.sukiRewardMinutes;
+      const rewardSeconds = rewardMinutes * 60;
+      const rewardMs = rewardSeconds * 1000;
+
+      const stampRows = this.db.prepare(`
+        SELECT id FROM suki_stamps
+        WHERE client_mac = ? AND redeemed_reward_id IS NULL
+        ORDER BY id ASC
+        LIMIT ?
+      `).all(mac, target);
+
+      if (stampRows.length < target) {
+        const need = target - stampRows.length;
+        throw Object.assign(
+          new Error(`Collect ${need} more paid voucher${need > 1 ? 's' : ''} (₱${settings.sukiMinPricePhp}+) to unlock your free Suki reward!`),
+          { statusCode: 400 }
+        );
+      }
+
+      let rewardCode = '';
+      for (let i = 0; i < 30; i++) {
+        const candidate = buildRandomCode('alphanumeric', 6, 'SUKI');
+        if (
+          !this.db.prepare('SELECT 1 FROM vouchers WHERE code = ?').get(candidate) &&
+          !this.db.prepare('SELECT 1 FROM suki_rewards WHERE voucher_code = ?').get(candidate)
+        ) {
+          rewardCode = candidate;
+          break;
+        }
+      }
+      if (!rewardCode) {
+        throw Object.assign(new Error('Could not generate Suki reward code. Please try again.'), { statusCode: 500 });
+      }
+
+      const current = this.db
+        .prepare(`SELECT * FROM vouchers WHERE assigned_mac = ? AND status IN ('active', 'paused') ORDER BY activated_at DESC LIMIT 1`)
+        .get(mac);
+
+      const stampIds = stampRows.map((r) => r.id);
+      const idPlaceholders = stampIds.map(() => '?').join(',');
+
+      if (current) {
+        // Extend the customer's existing active or paused session
+        let newExpiresAt;
+        let newRemainingSeconds;
+        let omadaRes = null;
+
+        if (current.status === 'active') {
+          newExpiresAt = Math.max(now, current.expires_at || now) + rewardMs;
+          newRemainingSeconds = Math.max(1, Math.ceil((newExpiresAt - now) / 1000));
+          const omadaCtx = this.mergeStoredContext(current, { ...ctx, clientMac: mac });
+          omadaRes = await this.omada.authorizeClient(omadaCtx, newRemainingSeconds);
+        } else {
+          newRemainingSeconds = Math.max(0, Number(current.remaining_seconds || 0)) + rewardSeconds;
+          newExpiresAt = (current.expires_at || (now + (current.remaining_seconds || 0) * 1000)) + rewardMs;
+        }
+
+        this.db.exec('BEGIN IMMEDIATE');
+        try {
+          const ins = this.db.prepare(`
+            INSERT INTO suki_rewards (client_mac, voucher_code, stamps_used, reward_minutes, created_at)
+            VALUES (?, ?, ?, ?, ?)
+          `).run(mac, `${current.code}+${rewardCode}`, target, rewardMinutes, now);
+          const rewardId = Number(ins.lastInsertRowid);
+
+          const mark = this.db.prepare(`
+            UPDATE suki_stamps
+            SET redeemed_reward_id = ?
+            WHERE id IN (${idPlaceholders}) AND client_mac = ? AND redeemed_reward_id IS NULL
+          `).run(rewardId, ...stampIds, mac);
+
+          if (mark.changes !== target) {
+            this.db.exec('ROLLBACK');
+            throw Object.assign(new Error('Suki stamps were already redeemed. Please refresh.'), { statusCode: 409 });
+          }
+
+          this.db.prepare(`
+            UPDATE vouchers
+            SET duration_seconds = duration_seconds + ?,
+                remaining_seconds = ?,
+                expires_at = ?,
+                last_ip = COALESCE(?, last_ip)
+            WHERE code = ? AND status IN ('active', 'paused')
+          `).run(rewardSeconds, newRemainingSeconds, newExpiresAt, ip || null, current.code);
+
+          this.db.prepare(`
+            INSERT INTO pause_logs (voucher_code, client_mac, action, paused_duration_seconds, added_seconds, remaining_seconds, new_expires_at, created_at)
+            VALUES (?, ?, 'suki_reward', 0, ?, ?, ?, ?)
+          `).run(`${current.code}+${rewardCode}`, mac, rewardSeconds, newRemainingSeconds, newExpiresAt, now);
+
+          this.db.exec('COMMIT');
+        } catch (err) {
+          try { this.db.exec('ROLLBACK'); } catch {}
+          throw err;
+        }
+
+        return {
+          action: 'suki_reward',
+          mode: 'extended',
+          code: current.code,
+          rewardMinutes,
+          addedSeconds: rewardSeconds,
+          message: `Suki Reward claimed! Added +${formatDuration(rewardSeconds)} FREE Wi-Fi to your session!`,
+          session: this.getClientSession(mac),
+          suki: this.getSukiStatus(mac),
+          omada: omadaRes
+        };
+      }
+
+      // No active session -> activate a fresh Suki reward session immediately
+      const expiresAt = now + rewardMs;
+      const authCtx = this.enrichOmadaContext({ ...ctx, clientMac: mac });
+      const omadaRes = await this.omada.authorizeClient(authCtx, rewardSeconds);
+      if (omadaRes?.apMac) authCtx.apMac = omadaRes.apMac;
+      if (omadaRes?.ssidName) authCtx.ssidName = omadaRes.ssidName;
+      if (omadaRes?.radioId !== undefined) authCtx.radioId = omadaRes.radioId;
+
+      this.db.exec('BEGIN IMMEDIATE');
+      try {
+        const ins = this.db.prepare(`
+          INSERT INTO suki_rewards (client_mac, voucher_code, stamps_used, reward_minutes, created_at)
+          VALUES (?, ?, ?, ?, ?)
+        `).run(mac, rewardCode, target, rewardMinutes, now);
+        const rewardId = Number(ins.lastInsertRowid);
+
+        const mark = this.db.prepare(`
+          UPDATE suki_stamps
+          SET redeemed_reward_id = ?
+          WHERE id IN (${idPlaceholders}) AND client_mac = ? AND redeemed_reward_id IS NULL
+        `).run(rewardId, ...stampIds, mac);
+
+        if (mark.changes !== target) {
+          this.db.exec('ROLLBACK');
+          throw Object.assign(new Error('Suki stamps were already redeemed. Please refresh.'), { statusCode: 409 });
+        }
+
+        this.db.prepare(`
+          INSERT INTO vouchers (
+            code, duration_seconds, price_php, note, is_gift, status,
+            assigned_mac, last_ip, ap_mac, gateway_mac, ssid_name, radio_id, vid, site,
+            activated_at, expires_at, paused_at, remaining_seconds,
+            total_paused_seconds, pause_count, valid_until, pause_allowed, created_at
+          ) VALUES (?, ?, 0, ?, 0, 'active', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, 0, 0, NULL, NULL, ?)
+        `).run(
+          rewardCode,
+          rewardSeconds,
+          `Suki Stamp Reward (${rewardMinutes}m)`,
+          mac,
+          ip || null,
+          authCtx.apMac || null,
+          authCtx.gatewayMac || null,
+          authCtx.ssidName || null,
+          authCtx.radioId !== undefined && authCtx.radioId !== '' ? Number(authCtx.radioId) : null,
+          authCtx.vid !== undefined && authCtx.vid !== '' ? Number(authCtx.vid) : null,
+          authCtx.site || null,
+          now,
+          expiresAt,
+          rewardSeconds,
+          now
+        );
+
+        this.db.prepare(`
+          INSERT INTO pause_logs (voucher_code, client_mac, action, paused_duration_seconds, added_seconds, remaining_seconds, new_expires_at, created_at)
+          VALUES (?, ?, 'suki_reward', 0, ?, ?, ?, ?)
+        `).run(rewardCode, mac, rewardSeconds, rewardSeconds, expiresAt, now);
+
+        this.db.exec('COMMIT');
+      } catch (err) {
+        try { this.db.exec('ROLLBACK'); } catch {}
+        throw err;
+      }
+
+      return {
+        action: 'suki_reward',
+        mode: 'activated',
+        code: rewardCode,
+        rewardMinutes,
+        addedSeconds: rewardSeconds,
+        message: `Suki Reward claimed! ${formatDuration(rewardSeconds)} FREE Wi-Fi is now active!`,
+        session: this.getClientSession(mac),
+        suki: this.getSukiStatus(mac),
+        omada: omadaRes
+      };
+    });
   }
 
   /**
@@ -1563,5 +2040,172 @@ export class PauseEngine {
 
   mergeStoredContext(voucher, incoming) {
     return this.enrichOmadaContext(incoming, voucher);
+  }
+
+  /**
+   * Submit a direct message or feedback from a customer device (works even offline before login).
+   */
+  submitCustomerMessage({ clientMac = '', clientIp = '', senderName = '', category = 'feedback', rating = 0, message = '' }) {
+    const cleanMessage = String(message || '').replace(/\r\n/g, '\n').trim();
+    if (cleanMessage.length < 2) {
+      throw Object.assign(new Error('Please enter a short message (at least 2 characters).'), { statusCode: 400 });
+    }
+    if (cleanMessage.length > 400) {
+      throw Object.assign(new Error('Message is too long (maximum 400 characters).'), { statusCode: 400 });
+    }
+
+    const mac = normalizeMac(clientMac || '');
+    const ip = String(clientIp || '').replace(/^::ffff:/, '').trim();
+    const cat = VALID_MESSAGE_CATEGORIES.has(String(category || '').toLowerCase())
+      ? String(category).toLowerCase()
+      : 'feedback';
+    const stars = Math.min(Math.max(0, Math.floor(Number(rating) || 0)), 5);
+    let cleanName = String(senderName || '').trim().slice(0, 40);
+    if (!cleanName && mac) {
+      const noteRow = this.db.prepare('SELECT nickname FROM device_notes WHERE client_mac = ?').get(mac);
+      if (noteRow && noteRow.nickname) cleanName = String(noteRow.nickname).trim().slice(0, 40);
+    }
+
+    let voucherCode = '';
+    if (mac) {
+      const sess = this.db
+        .prepare(`SELECT code FROM vouchers WHERE assigned_mac = ? AND status IN ('active', 'paused') ORDER BY activated_at DESC LIMIT 1`)
+        .get(mac);
+      if (sess) voucherCode = sess.code;
+    }
+
+    const now = Date.now();
+    const ins = this.db.prepare(`
+      INSERT INTO customer_messages (
+        client_mac, client_ip, voucher_code, sender_name, category, rating,
+        message, admin_reply, replied_at, is_read, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, '', NULL, 0, ?)
+    `).run(mac, ip, voucherCode, cleanName, cat, stars, cleanMessage, now);
+
+    // Keep storage tidy: auto-prune beyond latest 300 messages
+    this.db.prepare(`
+      DELETE FROM customer_messages
+      WHERE id NOT IN (SELECT id FROM customer_messages ORDER BY id DESC LIMIT 300)
+    `).run();
+
+    const id = Number(ins.lastInsertRowid);
+    const thread = this.getClientMessages(mac, ip);
+    return {
+      ok: true,
+      id,
+      message: 'Message sent to Admin! You can check back here for a reply.',
+      item: thread.messages.find((m) => m.id === id) || null,
+      messages: thread.messages,
+      latestReplyAt: thread.latestReplyAt
+    };
+  }
+
+  /**
+   * Fetch this device's own message history + Admin replies (never leaks other customers' messages).
+   */
+  getClientMessages(clientMac = '', clientIp = '') {
+    const mac = normalizeMac(clientMac || '');
+    const ip = String(clientIp || '').replace(/^::ffff:/, '').trim();
+    let rows = [];
+    if (mac) {
+      rows = this.db.prepare(`
+        SELECT id, sender_name, category, rating, message, admin_reply, replied_at, created_at
+        FROM customer_messages
+        WHERE client_mac = ?
+        ORDER BY id DESC
+        LIMIT 15
+      `).all(mac);
+    } else if (ip) {
+      rows = this.db.prepare(`
+        SELECT id, sender_name, category, rating, message, admin_reply, replied_at, created_at
+        FROM customer_messages
+        WHERE client_mac = '' AND client_ip = ?
+        ORDER BY id DESC
+        LIMIT 15
+      `).all(ip);
+    }
+    let latestReplyAt = 0;
+    const messages = rows.map((r) => {
+      const repAt = Number(r.replied_at || 0);
+      if (repAt > latestReplyAt) latestReplyAt = repAt;
+      return {
+        id: r.id,
+        senderName: r.sender_name || '',
+        category: r.category || 'feedback',
+        rating: Number(r.rating || 0),
+        message: r.message || '',
+        adminReply: r.admin_reply || '',
+        repliedAt: repAt || null,
+        createdAt: r.created_at
+      };
+    });
+    return { messages, latestReplyAt };
+  }
+
+  /**
+   * Lightweight summary for `/api/portal/state` so the Message Admin button can highlight new Admin replies.
+   */
+  getClientInboxSummary(clientMac = '', clientIp = '') {
+    const mac = normalizeMac(clientMac || '');
+    const ip = String(clientIp || '').replace(/^::ffff:/, '').trim();
+    let row = null;
+    if (mac) {
+      row = this.db.prepare(`
+        SELECT COUNT(*) AS total, COALESCE(MAX(replied_at), 0) AS latestReplyAt
+        FROM customer_messages
+        WHERE client_mac = ?
+      `).get(mac);
+    } else if (ip) {
+      row = this.db.prepare(`
+        SELECT COUNT(*) AS total, COALESCE(MAX(replied_at), 0) AS latestReplyAt
+        FROM customer_messages
+        WHERE client_mac = '' AND client_ip = ?
+      `).get(ip);
+    }
+    return {
+      totalCount: Number(row?.total || 0),
+      latestReplyAt: Number(row?.latestReplyAt || 0)
+    };
+  }
+
+  replyCustomerMessage(id, rawReply) {
+    const msgId = Math.floor(Number(id) || 0);
+    if (!msgId) throw Object.assign(new Error('Invalid message ID.'), { statusCode: 400 });
+    const reply = String(rawReply || '').replace(/\r\n/g, '\n').trim();
+    if (!reply) throw Object.assign(new Error('Please type a reply message.'), { statusCode: 400 });
+    if (reply.length > 400) throw Object.assign(new Error('Reply is too long (maximum 400 characters).'), { statusCode: 400 });
+
+    const now = Date.now();
+    const upd = this.db.prepare(`
+      UPDATE customer_messages
+      SET admin_reply = ?, replied_at = ?, is_read = 1
+      WHERE id = ?
+    `).run(reply, now, msgId);
+    if (upd.changes !== 1) {
+      throw Object.assign(new Error('Customer message not found.'), { statusCode: 404 });
+    }
+    const unreadMessageCount = this.db.prepare('SELECT COUNT(*) AS n FROM customer_messages WHERE is_read = 0').get().n;
+    return { ok: true, id: msgId, adminReply: reply, repliedAt: now, unreadMessageCount };
+  }
+
+  markMessagesRead(id = null) {
+    if (id !== null && id !== undefined && id !== '') {
+      this.db.prepare('UPDATE customer_messages SET is_read = 1 WHERE id = ?').run(Number(id));
+    } else {
+      this.db.prepare('UPDATE customer_messages SET is_read = 1 WHERE is_read = 0').run();
+    }
+    const unreadMessageCount = this.db.prepare('SELECT COUNT(*) AS n FROM customer_messages WHERE is_read = 0').get().n;
+    return { ok: true, unreadMessageCount };
+  }
+
+  deleteCustomerMessage(id) {
+    const msgId = Math.floor(Number(id) || 0);
+    if (!msgId) throw Object.assign(new Error('Invalid message ID.'), { statusCode: 400 });
+    const del = this.db.prepare('DELETE FROM customer_messages WHERE id = ?').run(msgId);
+    if (del.changes !== 1) {
+      throw Object.assign(new Error('Customer message not found.'), { statusCode: 404 });
+    }
+    const unreadMessageCount = this.db.prepare('SELECT COUNT(*) AS n FROM customer_messages WHERE is_read = 0').get().n;
+    return { ok: true, id: msgId, unreadMessageCount };
   }
 }

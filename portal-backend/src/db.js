@@ -127,6 +127,54 @@ export function initDatabase(dbPath, defaultTheme = 'christmas-newyear', { seedD
       client_ip TEXT
     );
 
+    CREATE TABLE IF NOT EXISTS trial_claims (
+      client_mac TEXT PRIMARY KEY,
+      voucher_code TEXT NOT NULL UNIQUE,
+      claimed_at INTEGER NOT NULL,
+      client_ip TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_trial_claims_ip_time
+      ON trial_claims(client_ip, claimed_at);
+
+    CREATE TABLE IF NOT EXISTS suki_stamps (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      client_mac TEXT NOT NULL,
+      voucher_code TEXT NOT NULL UNIQUE,
+      price_php INTEGER NOT NULL DEFAULT 0,
+      redeemed_reward_id INTEGER,
+      created_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_suki_stamps_mac_unredeemed
+      ON suki_stamps(client_mac, redeemed_reward_id);
+
+    CREATE TABLE IF NOT EXISTS suki_rewards (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      client_mac TEXT NOT NULL,
+      voucher_code TEXT NOT NULL UNIQUE,
+      stamps_used INTEGER NOT NULL,
+      reward_minutes INTEGER NOT NULL,
+      created_at INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS customer_messages (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      client_mac TEXT NOT NULL DEFAULT '',
+      client_ip TEXT NOT NULL DEFAULT '',
+      voucher_code TEXT NOT NULL DEFAULT '',
+      sender_name TEXT NOT NULL DEFAULT '',
+      category TEXT NOT NULL DEFAULT 'feedback',
+      rating INTEGER NOT NULL DEFAULT 0,
+      message TEXT NOT NULL,
+      admin_reply TEXT NOT NULL DEFAULT '',
+      replied_at INTEGER,
+      is_read INTEGER NOT NULL DEFAULT 0,
+      created_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_customer_messages_mac_time
+      ON customer_messages(client_mac, id DESC);
+    CREATE INDEX IF NOT EXISTS idx_customer_messages_read_time
+      ON customer_messages(is_read, id DESC);
+
     CREATE TABLE IF NOT EXISTS pause_logs (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       voucher_code TEXT NOT NULL,
@@ -159,6 +207,12 @@ export function initDatabase(dbPath, defaultTheme = 'christmas-newyear', { seedD
   setDefault.run('banner_enabled', '0');
   setDefault.run('banner_text', '');
   setDefault.run('banner_tone', 'promo');
+  setDefault.run('trial_enabled', '1');
+  setDefault.run('trial_minutes', '15');
+  setDefault.run('suki_enabled', '1');
+  setDefault.run('suki_target_stamps', '5');
+  setDefault.run('suki_reward_minutes', '120');
+  setDefault.run('suki_min_price_php', '5');
 
   const now = Date.now();
   const voucherCount = db.prepare('SELECT COUNT(*) AS n FROM vouchers').get().n;
@@ -197,7 +251,13 @@ export function getSettings(db) {
     plans: sanitizePlans(map.plans_json),
     bannerEnabled: map.banner_enabled === '1',
     bannerText: map.banner_text || '',
-    bannerTone: tone
+    bannerTone: tone,
+    trialEnabled: map.trial_enabled === '1',
+    trialMinutes: Math.min(Math.max(1, Math.floor(Number(map.trial_minutes || 15))), 120),
+    sukiEnabled: map.suki_enabled === '1',
+    sukiTargetStamps: Math.min(Math.max(2, Math.floor(Number(map.suki_target_stamps || 5))), 20),
+    sukiRewardMinutes: Math.min(Math.max(10, Math.floor(Number(map.suki_reward_minutes || 120))), 1440),
+    sukiMinPricePhp: Math.min(Math.max(1, Math.floor(Number(map.suki_min_price_php || 5))), 9999)
   };
 }
 

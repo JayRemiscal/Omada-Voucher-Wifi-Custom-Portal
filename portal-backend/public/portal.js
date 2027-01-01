@@ -96,7 +96,31 @@
     topupCode: document.getElementById('topupCode'),
     topupError: document.getElementById('topup-error'),
     btnTopupSubmit: document.getElementById('btn-topup-submit'),
-    topupBtnText: document.getElementById('topup-btn-text')
+    topupBtnText: document.getElementById('topup-btn-text'),
+    trialBox: document.getElementById('trial-box'),
+    trialText: document.getElementById('trial-text'),
+    btnClaimTrial: document.getElementById('btn-claim-trial'),
+    trialBtnText: document.getElementById('trial-btn-text'),
+    sukiCard: document.getElementById('suki-card'),
+    sukiCountPill: document.getElementById('suki-count-pill'),
+    sukiStamps: document.getElementById('suki-stamps'),
+    sukiCaption: document.getElementById('suki-caption'),
+    btnClaimSuki: document.getElementById('btn-claim-suki'),
+    sukiClaimText: document.getElementById('suki-claim-text'),
+    feedbackBtn: document.getElementById('feedback-button'),
+    feedbackReplyDot: document.getElementById('feedback-reply-dot'),
+    feedbackDialog: document.getElementById('feedback-dialog'),
+    feedbackNotice: document.getElementById('feedback-notice'),
+    feedbackForm: document.getElementById('feedback-form'),
+    fbCats: document.getElementById('fb-cats'),
+    fbStars: document.getElementById('fb-stars'),
+    fbName: document.getElementById('fb-name'),
+    fbMessage: document.getElementById('fb-message'),
+    fbCharCount: document.getElementById('fb-char-count'),
+    btnFbSubmit: document.getElementById('btn-fb-submit'),
+    fbSubmitText: document.getElementById('fb-submit-text'),
+    fbHistoryWrap: document.getElementById('fb-history-wrap'),
+    fbHistoryList: document.getElementById('fb-history-list')
   };
 
   let state = {
@@ -106,6 +130,9 @@
     minPausePricePhp: 0,
     session: null,
     sessionSyncedAt: 0,
+    trial: null,
+    suki: null,
+    inbox: null,
     gift: null,
     claimedGiftCode: ''
   };
@@ -139,9 +166,26 @@
     return `${sec}s`;
   }
 
+  function formatRewardMinutes(mins) {
+    const m = Math.max(1, Math.floor(Number(mins) || 0));
+    if (m >= 60 && m % 60 === 0) {
+      const h = m / 60;
+      return `${h} hour${h > 1 ? 's' : ''}`;
+    }
+    if (m > 60) return `${Math.floor(m / 60)}h ${m % 60}m`;
+    return `${m} min${m > 1 ? 's' : ''}`;
+  }
+
   function formatClockTime(ms) {
     if (!ms) return '--:--';
-    return new Date(ms).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+    const d = new Date(ms);
+    const now = new Date();
+    const timeStr = d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+    if (d.toDateString() !== now.toDateString()) {
+      const dateStr = d.toLocaleDateString([], { month: 'short', day: 'numeric' });
+      return `${dateStr}, ${timeStr}`;
+    }
+    return timeStr;
   }
 
   function showNotice(msg, tone = 'error', persistMs = 4500) {
@@ -276,6 +320,21 @@
       renderLiveTick();
     }
 
+    // First-Time 15-Minute Free Trial card (brand-new devices only!)
+    const showTrial = Boolean(state.trial && state.trial.showButton && !s);
+    if (el.trialBox) {
+      el.trialBox.hidden = !showTrial;
+      if (showTrial) {
+        const mins = Number(state.trial.minutes || 15);
+        el.trialText.innerHTML = `First time connecting? Try <strong>${mins} mins FREE</strong>!`;
+        el.trialBtnText.textContent = `Start ${mins}-Min Free Trial \u2192`;
+      }
+    }
+
+    // Suki Loyalty Stamp Card
+    renderSukiCard();
+    updateReplyIndicator();
+
     // Floating gift visibility
     const showGift = Boolean(state.gift && state.gift.showFloating && !s);
     if (showGift) {
@@ -285,6 +344,60 @@
     } else {
       stopGiftFloating();
       el.giftFloat.hidden = true;
+    }
+  }
+
+  function renderSukiCard() {
+    if (!el.sukiCard) return;
+    const sk = state.suki;
+    if (!sk || !sk.enabled) {
+      el.sukiCard.hidden = true;
+      return;
+    }
+    el.sukiCard.hidden = false;
+    const stamps = Math.max(0, Number(sk.stamps || 0));
+    const target = Math.max(2, Number(sk.targetStamps || 5));
+    const rewardLabel = formatRewardMinutes(sk.rewardMinutes || 120);
+    const minPrice = Number(sk.minPricePhp || 5);
+    const canClaim = Boolean(sk.canClaim);
+
+    el.sukiCard.classList.toggle('is-ready', canClaim);
+    el.sukiCountPill.textContent = canClaim ? 'READY!' : `${stamps} / ${target}`;
+
+    el.sukiStamps.innerHTML = '';
+    if (target <= 10) {
+      const filledCount = Math.min(stamps, target);
+      for (let i = 1; i <= target; i++) {
+        const slot = document.createElement('span');
+        const filled = i <= filledCount;
+        slot.className = filled ? 'suki-slot filled' : 'suki-slot';
+        slot.textContent = filled ? '\u2605' : String(i);
+        el.sukiStamps.appendChild(slot);
+      }
+    } else {
+      const pct = Math.min(100, Math.round((stamps / target) * 100));
+      const wrap = document.createElement('div');
+      wrap.className = 'suki-bar-wrap';
+      const fill = document.createElement('div');
+      fill.className = 'suki-bar-fill';
+      fill.style.width = `${pct}%`;
+      wrap.appendChild(fill);
+      el.sukiStamps.appendChild(wrap);
+    }
+
+    if (canClaim) {
+      const extraNote = stamps > target ? ` (+${stamps - target} extra saved for next card)` : '';
+      el.sukiCaption.textContent = `Card full! Claim your FREE ${rewardLabel} Wi-Fi bonus${extraNote}.`;
+      el.btnClaimSuki.hidden = false;
+      el.sukiClaimText.textContent = state.session
+        ? `\u2605 Add FREE ${rewardLabel} to My Time`
+        : `\u2605 Claim FREE ${rewardLabel} & Connect`;
+    } else {
+      const left = Math.max(1, target - stamps);
+      el.sukiCaption.textContent = stamps === 0
+        ? `Buy ${target} paid vouchers (\u20B1${minPrice}+) to unlock FREE ${rewardLabel}!`
+        : `${left} more paid voucher${left > 1 ? 's' : ''} (\u20B1${minPrice}+) for FREE ${rewardLabel}!`;
+      el.btnClaimSuki.hidden = true;
     }
   }
 
@@ -418,6 +531,9 @@
       }
       state.session = data.session;
       state.sessionSyncedAt = Date.now();
+      state.trial = data.trial || null;
+      state.suki = data.suki || null;
+      state.inbox = data.inbox || null;
       state.gift = data.gift;
 
       applyTheme(data.theme);
@@ -469,6 +585,8 @@
       });
       state.session = data.session;
       state.sessionSyncedAt = Date.now();
+      if (data.suki) state.suki = data.suki;
+      if (state.trial) state.trial.showButton = false;
       if (state.gift) state.gift.showFloating = false;
       el.voucherInput.value = '';
       showNotice(data.message || 'Connected!', 'success', 6000);
@@ -722,6 +840,7 @@
         });
         state.session = data.session;
         state.sessionSyncedAt = Date.now();
+        if (data.suki) state.suki = data.suki;
         el.topupDialog.close();
         showNotice(data.message || 'Time added!', 'success', 6000);
         renderView();
@@ -733,6 +852,227 @@
         el.topupBtnText.textContent = 'Add Time Now';
       }
     });
+  }
+
+  // First-Time 15-Min Free Trial button
+  if (el.btnClaimTrial) {
+    el.btnClaimTrial.addEventListener('click', async () => {
+      hideNotice();
+      el.btnClaimTrial.disabled = true;
+      const origText = el.trialBtnText.textContent;
+      el.trialBtnText.textContent = 'Activating Free Trial\u2026';
+      try {
+        const data = await api('/api/portal/trial/claim', 'POST', {
+          ...omadaCtx,
+          clientMac: activeMac()
+        });
+        state.session = data.session;
+        state.sessionSyncedAt = Date.now();
+        if (data.suki) state.suki = data.suki;
+        if (state.trial) {
+          state.trial.eligible = false;
+          state.trial.showButton = false;
+        }
+        showNotice(data.message || 'Free trial activated!', 'success', 6000);
+        renderView();
+      } catch (err) {
+        showNotice(err.message, 'error', 5500);
+        loadPortalState();
+      } finally {
+        el.btnClaimTrial.disabled = false;
+        el.trialBtnText.textContent = origText;
+      }
+    });
+  }
+
+  // Suki Stamp Card Reward Claim button
+  if (el.btnClaimSuki) {
+    el.btnClaimSuki.addEventListener('click', async () => {
+      hideNotice();
+      el.btnClaimSuki.disabled = true;
+      const origText = el.sukiClaimText.textContent;
+      el.sukiClaimText.textContent = 'Claiming FREE Bonus\u2026';
+      try {
+        const data = await api('/api/portal/suki/claim', 'POST', {
+          ...omadaCtx,
+          clientMac: activeMac()
+        });
+        state.session = data.session;
+        state.sessionSyncedAt = Date.now();
+        if (data.suki) state.suki = data.suki;
+        if (state.trial) state.trial.showButton = false;
+        showNotice(data.message || 'Suki reward claimed!', 'success', 7000);
+        renderView();
+      } catch (err) {
+        showNotice(err.message, 'error', 5500);
+        loadPortalState();
+      } finally {
+        el.btnClaimSuki.disabled = false;
+        el.sukiClaimText.textContent = origText;
+      }
+    });
+  }
+
+  // Customer Message / Feedback Modal (Works Offline!)
+  let fbCategory = 'feedback';
+  let fbRating = 0;
+
+  function updateReplyIndicator() {
+    if (!el.feedbackReplyDot) return;
+    const latestReplyAt = Number(state.inbox?.latestReplyAt || 0);
+    let seenAt = 0;
+    try { seenAt = Number(localStorage.getItem('kendra_seen_reply_at') || 0); } catch {}
+    el.feedbackReplyDot.hidden = !(latestReplyAt > 0 && latestReplyAt > seenAt);
+  }
+
+  function showFbNotice(msg, tone = 'error') {
+    if (!el.feedbackNotice) return;
+    el.feedbackNotice.textContent = msg;
+    el.feedbackNotice.className = 'notice' + (tone === 'success' ? ' success' : tone === 'info' ? ' info' : '');
+    el.feedbackNotice.style.display = 'block';
+  }
+
+  function hideFbNotice() {
+    if (el.feedbackNotice) el.feedbackNotice.style.display = 'none';
+  }
+
+  function renderFeedbackHistory(list) {
+    if (!el.fbHistoryWrap || !el.fbHistoryList) return;
+    if (!Array.isArray(list) || !list.length) {
+      el.fbHistoryWrap.hidden = true;
+      el.fbHistoryList.innerHTML = '';
+      return;
+    }
+    el.fbHistoryWrap.hidden = false;
+    el.fbHistoryList.innerHTML = '';
+    const catLabels = { feedback: 'Feedback', buy: 'Buy Voucher', issue: 'Slow / Issue', suggestion: 'Suggestion' };
+    for (const m of list) {
+      const card = document.createElement('div');
+      card.className = 'fb-item';
+
+      const meta = document.createElement('div');
+      meta.className = 'fb-item-meta';
+      const left = document.createElement('span');
+      const stars = m.rating > 0 ? ` · ${'\u2605'.repeat(m.rating)}` : '';
+      left.textContent = `${catLabels[m.category] || 'Message'}${stars}`;
+      const right = document.createElement('span');
+      right.textContent = formatClockTime(m.createdAt);
+      meta.appendChild(left);
+      meta.appendChild(right);
+      card.appendChild(meta);
+
+      const txt = document.createElement('div');
+      txt.className = 'fb-item-text';
+      txt.textContent = m.message || '';
+      card.appendChild(txt);
+
+      if (m.adminReply) {
+        const rep = document.createElement('div');
+        rep.className = 'fb-reply-bubble';
+        const hdr = document.createElement('strong');
+        hdr.textContent = `Admin Reply (${formatClockTime(m.repliedAt)})`;
+        const repTxt = document.createTextNode(m.adminReply);
+        rep.appendChild(hdr);
+        rep.appendChild(repTxt);
+        card.appendChild(rep);
+      }
+
+      el.fbHistoryList.appendChild(card);
+    }
+  }
+
+  async function loadClientFeedback() {
+    try {
+      const mac = activeMac();
+      const q = mac ? `?clientMac=${encodeURIComponent(mac)}` : '';
+      const data = await api(`/api/portal/feedback${q}`);
+      renderFeedbackHistory(data.messages || []);
+      if (data.latestReplyAt) {
+        state.inbox = { totalCount: (data.messages || []).length, latestReplyAt: data.latestReplyAt };
+        try { localStorage.setItem('kendra_seen_reply_at', String(data.latestReplyAt)); } catch {}
+        updateReplyIndicator();
+      }
+    } catch {
+      // Non-fatal
+    }
+  }
+
+  if (el.feedbackBtn && el.feedbackDialog) {
+    try {
+      const savedName = localStorage.getItem('kendra_sender_name');
+      if (savedName && el.fbName) el.fbName.value = savedName;
+    } catch {}
+
+    el.feedbackBtn.addEventListener('click', () => {
+      hideFbNotice();
+      el.feedbackDialog.showModal();
+      loadClientFeedback();
+    });
+    el.feedbackDialog.addEventListener('click', (e) => {
+      if (e.target === el.feedbackDialog) el.feedbackDialog.close();
+    });
+    if (el.fbCats) {
+      el.fbCats.addEventListener('click', (e) => {
+        const btn = e.target.closest('[data-cat]');
+        if (!btn) return;
+        fbCategory = btn.getAttribute('data-cat') || 'feedback';
+        el.fbCats.querySelectorAll('.fb-cat').forEach((b) => b.classList.toggle('active', b === btn));
+      });
+    }
+    if (el.fbStars) {
+      el.fbStars.addEventListener('click', (e) => {
+        const btn = e.target.closest('[data-star]');
+        if (!btn) return;
+        const val = Number(btn.getAttribute('data-star') || 0);
+        fbRating = fbRating === val ? 0 : val;
+        el.fbStars.querySelectorAll('.fb-star').forEach((b) => {
+          b.classList.toggle('active', Number(b.getAttribute('data-star')) <= fbRating);
+        });
+      });
+    }
+    if (el.fbMessage && el.fbCharCount) {
+      el.fbMessage.addEventListener('input', () => {
+        hideFbNotice();
+        el.fbCharCount.textContent = `${el.fbMessage.value.length} / 400`;
+      });
+    }
+    if (el.feedbackForm) {
+      el.feedbackForm.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        hideFbNotice();
+        const msg = (el.fbMessage.value || '').trim();
+        if (msg.length < 2) {
+          showFbNotice('Please type a short message first.');
+          return;
+        }
+        const senderName = (el.fbName.value || '').trim();
+        if (senderName) {
+          try { localStorage.setItem('kendra_sender_name', senderName); } catch {}
+        }
+        el.btnFbSubmit.disabled = true;
+        el.fbSubmitText.textContent = 'Sending\u2026';
+        try {
+          const data = await api('/api/portal/feedback', 'POST', {
+            clientMac: activeMac(),
+            senderName,
+            category: fbCategory,
+            rating: fbRating,
+            message: msg
+          });
+          el.fbMessage.value = '';
+          el.fbCharCount.textContent = '0 / 400';
+          fbRating = 0;
+          el.fbStars.querySelectorAll('.fb-star').forEach((b) => b.classList.remove('active'));
+          renderFeedbackHistory(data.messages || []);
+          showFbNotice(data.message || 'Sent to Admin!', 'success');
+        } catch (err) {
+          showFbNotice(err.message);
+        } finally {
+          el.btnFbSubmit.disabled = false;
+          el.fbSubmitText.textContent = 'Send to Admin';
+        }
+      });
+    }
   }
 
   // Demo controls

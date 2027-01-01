@@ -458,6 +458,9 @@ export function createPortalServer(overrides = {}) {
           console.log(`[portal/state] ip=${getClientIp()} mac=${clientMac || 'none'} session=${session ? `${session.code}(${session.status})` : 'none'}`);
         }
         const gift = engine.getGiftStatus(clientMac);
+        const trial = engine.getTrialStatus(clientMac, getClientIp(), !omada.isDemo());
+        const suki = engine.getSukiStatus(clientMac);
+        const inbox = engine.getClientInboxSummary(clientMac, getClientIp());
 
         sendJson(res, 200, {
           ok: true,
@@ -474,6 +477,12 @@ export function createPortalServer(overrides = {}) {
           omadaMode: omada.mode,
           clientMac: clientMac || null,
           session,
+          trial: {
+            ...trial,
+            showButton: trial.eligible && !session
+          },
+          suki,
+          inbox,
           gift: {
             ...gift,
             // Only show floating gift on the Christmas × New Year theme
@@ -632,6 +641,91 @@ export function createPortalServer(overrides = {}) {
           !omada.isDemo()
         );
         sendJson(res, 200, { ok: true, ...claim });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/portal/trial/claim') {
+        const ip = getClientIp();
+        const rl = rateLimiter.check(`trial:${ip}`, 5, 60 * 1000);
+        if (!rl.allowed) {
+          sendJson(res, 429, { ok: false, error: 'Too many trial requests. Please wait a moment.' });
+          return;
+        }
+        const body = await readJsonBody(req);
+        const result = await engine.claimFirstTimeTrial(
+          {
+            clientMac: await resolveClientMac(body.clientMac || body.cid),
+            clientIp: ip,
+            apMac: body.apMac || body.ap,
+            gatewayMac: body.gatewayMac,
+            ssidName: body.ssidName || body.ssid,
+            radioId: body.radioId,
+            vid: body.vid,
+            site: body.site
+          },
+          !omada.isDemo()
+        );
+        sendJson(res, 200, { ok: true, ...result });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/portal/suki/claim') {
+        const ip = getClientIp();
+        const rl = rateLimiter.check(`suki:${ip}`, 8, 60 * 1000);
+        if (!rl.allowed) {
+          sendJson(res, 429, { ok: false, error: 'Too many reward requests. Please wait a moment.' });
+          return;
+        }
+        const body = await readJsonBody(req);
+        const result = await engine.claimSukiReward({
+          clientMac: await resolveClientMac(body.clientMac || body.cid),
+          clientIp: ip,
+          apMac: body.apMac || body.ap,
+          gatewayMac: body.gatewayMac,
+          ssidName: body.ssidName || body.ssid,
+          radioId: body.radioId,
+          vid: body.vid,
+          site: body.site
+        });
+        sendJson(res, 200, { ok: true, ...result });
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/api/portal/feedback') {
+        const ip = getClientIp();
+        const rl = rateLimiter.check(`feedback_get:${ip}`, 30, 60 * 1000);
+        if (!rl.allowed) {
+          sendJson(res, 429, { ok: false, error: 'Please wait a moment before refreshing messages.' });
+          return;
+        }
+        const clientMac = await resolveClientMac(url.searchParams.get('clientMac') || url.searchParams.get('cid') || '');
+        const thread = engine.getClientMessages(clientMac, ip);
+        sendJson(res, 200, { ok: true, ...thread });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/portal/feedback') {
+        const ip = getClientIp();
+        const body = await readJsonBody(req);
+        const clientMac = await resolveClientMac(body.clientMac || body.cid);
+        const rlKey = `feedback:${clientMac || ip}`;
+        const rl = rateLimiter.check(rlKey, 3, 10 * 60 * 1000);
+        if (!rl.allowed) {
+          sendJson(res, 429, {
+            ok: false,
+            error: `You can send up to 3 messages every 10 minutes. Please wait ${Math.ceil(rl.retrySec / 60)} min.`
+          });
+          return;
+        }
+        const result = engine.submitCustomerMessage({
+          clientMac,
+          clientIp: ip,
+          senderName: body.senderName,
+          category: body.category,
+          rating: body.rating,
+          message: body.message
+        });
+        sendJson(res, 200, result);
         return;
       }
 
@@ -801,7 +895,8 @@ export function createPortalServer(overrides = {}) {
           `).get();
 
           const sessionRows = db.prepare(`
-            SELECT v.*, dn.nickname AS device_name
+            SELECT v.*, dn.nickname AS device_name,
+                   (SELECT COUNT(*) FROM suki_stamps ss WHERE ss.client_mac = v.assigned_mac AND ss.redeemed_reward_id IS NULL) AS suki_stamps
             FROM vouchers v
             LEFT JOIN device_notes dn ON dn.client_mac = v.assigned_mac
             WHERE v.status IN ('active', 'paused')
@@ -814,6 +909,7 @@ export function createPortalServer(overrides = {}) {
                 code: row.code,
                 clientMac: row.assigned_mac,
                 deviceName: row.device_name || '',
+                sukiStamps: Number(row.suki_stamps || 0),
                 status: 'active',
                 isGift: Boolean(row.is_gift),
                 note: row.note,
@@ -828,6 +924,7 @@ export function createPortalServer(overrides = {}) {
               code: row.code,
               clientMac: row.assigned_mac,
               deviceName: row.device_name || '',
+              sukiStamps: Number(row.suki_stamps || 0),
               status: 'paused',
               isGift: Boolean(row.is_gift),
               note: row.note,
@@ -878,6 +975,18 @@ export function createPortalServer(overrides = {}) {
 
           const unreadAlertCount = db
             .prepare('SELECT COUNT(*) AS n FROM security_alerts WHERE acknowledged = 0')
+            .get().n;
+
+          const messages = db.prepare(`
+            SELECT cm.*, dn.nickname AS device_name
+            FROM customer_messages cm
+            LEFT JOIN device_notes dn ON dn.client_mac = cm.client_mac
+            ORDER BY cm.is_read ASC, cm.id DESC
+            LIMIT 100
+          `).all();
+
+          const unreadMessageCount = db
+            .prepare('SELECT COUNT(*) AS n FROM customer_messages WHERE is_read = 0')
             .get().n;
 
           // Sales & Revenue tracker (local day / 7-day / month / all-time from activated paid vouchers)
@@ -946,6 +1055,9 @@ export function createPortalServer(overrides = {}) {
           const lanIp = getPrimaryLanIpv4();
           const portPart = cfg.port === 80 ? '' : `:${cfg.port}`;
 
+          const trialClaimsCount = db.prepare('SELECT COUNT(*) AS n FROM trial_claims').get().n;
+          const sukiRewardsCount = db.prepare('SELECT COUNT(*) AS n FROM suki_rewards').get().n;
+
           sendJson(res, 200, {
             ok: true,
             serverTime: now,
@@ -966,7 +1078,9 @@ export function createPortalServer(overrides = {}) {
               pausedSessions: counts.pausedSessions || 0,
               expiredVouchers: counts.expiredVouchers || 0,
               totalPausedSecondsSaved: counts.totalPausedSecondsSaved || 0,
-              claimedGifts: giftClaims.length
+              claimedGifts: giftClaims.length,
+              trialClaimsCount,
+              sukiRewardsCount
             },
             sales: {
               todayPhp: salesSummary.todayPhp || 0,
@@ -986,7 +1100,9 @@ export function createPortalServer(overrides = {}) {
             giftClaims,
             pauseLogs,
             alerts,
-            unreadAlertCount
+            unreadAlertCount,
+            messages,
+            unreadMessageCount
           });
           return;
         }
@@ -1026,6 +1142,24 @@ export function createPortalServer(overrides = {}) {
           if (Array.isArray(body.plans)) {
             updateSetting(db, 'plans_json', JSON.stringify(sanitizePlans(body.plans)));
           }
+          if (typeof body.trialEnabled === 'boolean') {
+            updateSetting(db, 'trial_enabled', body.trialEnabled ? '1' : '0');
+          }
+          if (body.trialMinutes !== undefined) {
+            updateSetting(db, 'trial_minutes', Math.min(Math.max(1, Math.floor(Number(body.trialMinutes) || 15)), 120));
+          }
+          if (typeof body.sukiEnabled === 'boolean') {
+            updateSetting(db, 'suki_enabled', body.sukiEnabled ? '1' : '0');
+          }
+          if (body.sukiTargetStamps !== undefined) {
+            updateSetting(db, 'suki_target_stamps', Math.min(Math.max(2, Math.floor(Number(body.sukiTargetStamps) || 5)), 20));
+          }
+          if (body.sukiRewardMinutes !== undefined) {
+            updateSetting(db, 'suki_reward_minutes', Math.min(Math.max(10, Math.floor(Number(body.sukiRewardMinutes) || 120)), 1440));
+          }
+          if (body.sukiMinPricePhp !== undefined) {
+            updateSetting(db, 'suki_min_price_php', Math.min(Math.max(1, Math.floor(Number(body.sukiMinPricePhp) || 5)), 9999));
+          }
           sendJson(res, 200, { ok: true, settings: getSettings(db) });
           return;
         }
@@ -1054,6 +1188,27 @@ export function createPortalServer(overrides = {}) {
         if (method === 'POST' && pathname === '/api/admin/alerts/ack') {
           const body = await readJsonBody(req);
           const result = engine.acknowledgeAlerts(body.id);
+          sendJson(res, 200, result);
+          return;
+        }
+
+        if (method === 'POST' && pathname === '/api/admin/feedback/reply') {
+          const body = await readJsonBody(req);
+          const result = engine.replyCustomerMessage(body.id, body.reply);
+          sendJson(res, 200, result);
+          return;
+        }
+
+        if (method === 'POST' && pathname === '/api/admin/feedback/read') {
+          const body = await readJsonBody(req);
+          const result = engine.markMessagesRead(body.id);
+          sendJson(res, 200, result);
+          return;
+        }
+
+        if (method === 'POST' && pathname === '/api/admin/feedback/delete') {
+          const body = await readJsonBody(req);
+          const result = engine.deleteCustomerMessage(body.id);
           sendJson(res, 200, result);
           return;
         }

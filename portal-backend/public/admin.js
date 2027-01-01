@@ -16,6 +16,7 @@
   const voucherSearchInput = document.getElementById('voucher-search');
   const logSearchInput = document.getElementById('log-search');
   const logFilterSelect = document.getElementById('log-filter');
+  const msgFilterSelect = document.getElementById('msg-filter');
 
   let dashData = null;
   let lastGeneratedVouchers = [];
@@ -26,6 +27,7 @@
   let salesChartDays = 7;
   let selectedChartDate = '';
   let alertTimer = null;
+  const replyDrafts = new Map();
 
   function showAlert(msg, isError = false) {
     window.clearTimeout(alertTimer);
@@ -132,6 +134,8 @@
     document.getElementById('stat-unused-paid').textContent = data.stats.unusedPaid;
     document.getElementById('stat-unused-gifts').textContent = data.stats.unusedGifts;
     document.getElementById('stat-paused-saved').textContent = formatDur(data.stats.totalPausedSecondsSaved);
+    const tsEl = document.getElementById('stat-trials-suki');
+    if (tsEl) tsEl.textContent = `${data.stats.trialClaimsCount || 0} / ${data.stats.sukiRewardsCount || 0}`;
 
     // Tab count badges & Security Alert banner
     const sessBadge = document.getElementById('tab-badge-sessions');
@@ -141,14 +145,24 @@
     if (vouchBadge) vouchBadge.textContent = String(data.stats.unusedPaid || 0);
 
     const unreadAlerts = Number(data.unreadAlertCount || 0);
+    const unreadMsgs = Number(data.unreadMessageCount || 0);
+    const msgBadge = document.getElementById('tab-badge-messages');
+    if (msgBadge) {
+      msgBadge.hidden = unreadMsgs === 0;
+      msgBadge.textContent = `💬 ${unreadMsgs}`;
+    }
     if (alertBadge) {
       alertBadge.hidden = unreadAlerts === 0;
       alertBadge.textContent = `⚠ ${unreadAlerts}`;
     }
-    document.title = unreadAlerts > 0
-      ? `(${unreadAlerts}) ⚠ Kendra WiFi Admin`
+    const titleParts = [];
+    if (unreadAlerts > 0) titleParts.push(`⚠${unreadAlerts}`);
+    if (unreadMsgs > 0) titleParts.push(`💬${unreadMsgs}`);
+    document.title = titleParts.length
+      ? `(${titleParts.join(' ')}) Kendra WiFi Admin`
       : 'Kendra Voucher WiFi — Admin';
     renderAlerts(data.alerts || [], unreadAlerts);
+    renderMessages(data.messages || [], unreadMsgs);
 
     // Settings
     document.querySelectorAll('.theme-option').forEach((btn) => {
@@ -163,6 +177,12 @@
     document.getElementById('set-banner-enabled').checked = Boolean(data.settings.bannerEnabled);
     document.getElementById('set-banner-tone').value = data.settings.bannerTone || 'promo';
     document.getElementById('set-banner-text').value = data.settings.bannerText || '';
+    document.getElementById('set-trial-enabled').checked = Boolean(data.settings.trialEnabled);
+    document.getElementById('set-trial-minutes').value = data.settings.trialMinutes || 15;
+    document.getElementById('set-suki-enabled').checked = Boolean(data.settings.sukiEnabled);
+    document.getElementById('set-suki-target').value = data.settings.sukiTargetStamps || 5;
+    document.getElementById('set-suki-reward-mins').value = data.settings.sukiRewardMinutes || 120;
+    document.getElementById('set-suki-min-price').value = data.settings.sukiMinPricePhp || 5;
 
     const DEFAULT_PLANS = [
       { label: '5 hours', minutes: 300, pricePhp: 5 },
@@ -213,7 +233,9 @@
     }
     logsBody.innerHTML = list.map((l) => {
       const cls =
-        (l.action === 'share_blocked' || l.action === 'double_gift') ? 'alert-danger'
+        (l.action === 'share_blocked' || l.action === 'double_gift' || l.action === 'double_trial') ? 'alert-danger'
+          : l.action === 'trial' ? 'trial'
+          : l.action === 'suki_reward' ? 'suki'
           : l.action === 'extend' ? 'extend'
           : (l.action === 'topup' || l.action === 'unbind') ? 'topup'
           : (l.action === 'resume' || l.action === 'activate') ? 'active'
@@ -261,6 +283,7 @@
       const typeLabel =
         isShare ? 'SHARE ATTEMPT'
           : isDoubleGift ? 'DOUBLE GIFT'
+          : a.alert_type === 'double_trial_attempt' ? 'REPEAT TRIAL'
           : a.alert_type === 'code_guess_lockout' ? 'GUESS LOCKOUT'
           : a.alert_type.toUpperCase();
       const ownerDisp = a.owner_name ? `${a.owner_name} (${a.owner_mac})` : a.owner_mac;
@@ -285,6 +308,84 @@
             ${canUnbind ? `<button type="button" class="btn ghost small" data-unbind-code="${escapeHtml(a.voucher_code)}" title="Unbind if this was the same customer with a rotated MAC">Unbind</button>` : ''}
             ${a.acknowledged ? '' : `<button type="button" class="btn ghost small" data-ack-alert="${a.id}">Dismiss</button>`}
           </div>
+        </div>
+      `;
+    }).join('');
+  }
+
+  function renderMessages(allMsgs, unreadCount, force = false) {
+    const bar = document.getElementById('customer-msg-bar');
+    const barTitle = document.getElementById('cust-msg-title');
+    const barPreview = document.getElementById('cust-msg-preview');
+    const listEl = document.getElementById('messages-list');
+    const readAllCardBtn = document.getElementById('btn-read-all-card');
+    if (!listEl) return;
+
+    if (unreadCount > 0) {
+      const latest = allMsgs.find((m) => !m.is_read) || allMsgs[0];
+      const who = latest ? (latest.sender_name || latest.device_name || latest.client_mac || latest.client_ip || 'Customer') : 'Customer';
+      bar.hidden = false;
+      barTitle.textContent = `💬 ${unreadCount} Unread Customer Message${unreadCount > 1 ? 's' : ''}`;
+      barPreview.textContent = latest ? `${who}: ${latest.message}` : '';
+      readAllCardBtn.hidden = false;
+    } else {
+      bar.hidden = true;
+      readAllCardBtn.hidden = true;
+    }
+
+    // Do not wipe an active reply box while Admin is typing during 10s auto-refresh
+    if (!force && document.activeElement && listEl.contains(document.activeElement) && document.activeElement.tagName === 'INPUT') {
+      return;
+    }
+
+    const filter = msgFilterSelect ? msgFilterSelect.value : 'all';
+    const filtered = allMsgs.filter((m) => {
+      if (filter === 'unread') return !m.is_read;
+      if (filter !== 'all') return m.category === filter;
+      return true;
+    });
+
+    if (!filtered.length) {
+      listEl.innerHTML = `<p class="muted small" style="margin:0;">${filter === 'all' ? 'No customer messages or feedback yet.' : 'No messages match this filter.'}</p>`;
+      return;
+    }
+
+    const catMeta = {
+      buy: { label: 'BUY VOUCHER', cls: 'msg-buy' },
+      issue: { label: 'SLOW / ISSUE', cls: 'msg-issue' },
+      feedback: { label: 'FEEDBACK', cls: 'msg-feedback' },
+      suggestion: { label: 'SUGGESTION', cls: 'msg-suggestion' }
+    };
+
+    listEl.innerHTML = filtered.map((m) => {
+      const cm = catMeta[m.category] || catMeta.feedback;
+      const stars = Number(m.rating || 0) > 0 ? `<span class="msg-stars" title="${m.rating}/5">${'★'.repeat(m.rating)}${'☆'.repeat(5 - m.rating)}</span>` : '';
+      const namePart = m.sender_name || m.device_name || 'Guest';
+      const idPart = m.client_mac || m.client_ip || '';
+      const voucherPart = m.voucher_code ? ` · <span class="mono">${escapeHtml(m.voucher_code)}</span>` : '';
+      const when = new Date(m.created_at).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+      const draft = replyDrafts.get(m.id) ?? '';
+      return `
+        <div class="msg-item ${m.is_read ? '' : 'unread'}">
+          <div class="msg-head">
+            <div class="msg-head-left">
+              <span class="pill ${cm.cls}">${cm.label}</span>
+              ${m.is_read ? '' : '<span class="pill alert-new">NEW</span>'}
+              ${stars}
+              <strong>${escapeHtml(namePart)}</strong>
+              ${idPart ? `<small class="mono" style="color:#64748b">${escapeHtml(idPart)}</small>` : ''}
+              <small style="color:#64748b">${voucherPart}</small>
+            </div>
+            <small style="color:#64748b">${escapeHtml(when)}</small>
+          </div>
+          <div class="msg-body">${escapeHtml(m.message)}</div>
+          ${m.admin_reply ? `<div class="msg-reply-box"><strong>Your Reply:</strong> ${escapeHtml(m.admin_reply)}</div>` : ''}
+          <form class="msg-reply-form" data-reply-form="${m.id}">
+            <input type="text" class="msg-reply-input" data-reply-input="${m.id}" maxlength="400" value="${escapeHtml(draft)}" placeholder="${m.admin_reply ? 'Update reply to customer…' : 'Write a reply (shows on their portal)…'}">
+            <button type="submit" class="btn primary small">${m.admin_reply ? 'Update Reply' : 'Send Reply'}</button>
+            ${m.is_read ? '' : `<button type="button" class="btn ghost small" data-read-msg="${m.id}">Mark Read</button>`}
+            <button type="button" class="btn danger small" data-del-msg="${m.id}">Delete</button>
+          </form>
         </div>
       `;
     }).join('');
@@ -422,6 +523,8 @@
       sessBody.innerHTML = `<tr><td colspan="7" class="empty">${q ? 'No sessions match your search.' : 'No active or paused sessions right now.'}</td></tr>`;
       return;
     }
+    const sukiEnabled = Boolean(dashData.settings?.sukiEnabled);
+    const sukiTarget = Number(dashData.settings?.sukiTargetStamps || 5);
     sessBody.innerHTML = list.map((s) => `
       <tr>
         <td class="mono">${escapeHtml(s.code)}${s.isGift ? '<span class="pill gift">Gift</span>' : ''}</td>
@@ -429,7 +532,7 @@
           <div class="cust-cell">
             <div>
               ${s.deviceName ? `<span class="cust-name">${escapeHtml(s.deviceName)}</span>` : ''}
-              <span class="cust-mac">${escapeHtml(s.clientMac)}</span>
+              <span class="cust-mac">${escapeHtml(s.clientMac)}</span>${sukiEnabled ? `<span class="suki-inline-badge" title="Suki Stamps">★ ${Number(s.sukiStamps || 0)}/${sukiTarget}</span>` : ''}
             </div>
             <button type="button" class="icon-edit-btn" data-rename-mac="${escapeHtml(s.clientMac)}" data-current-name="${escapeHtml(s.deviceName || '')}" title="Set customer nickname">✎</button>
           </div>
@@ -706,9 +809,15 @@
         minPausePricePhp: Number(document.getElementById('set-min-pause-price').value || 0),
         bannerEnabled: document.getElementById('set-banner-enabled').checked,
         bannerTone: document.getElementById('set-banner-tone').value,
-        bannerText: document.getElementById('set-banner-text').value
+        bannerText: document.getElementById('set-banner-text').value,
+        trialEnabled: document.getElementById('set-trial-enabled').checked,
+        trialMinutes: Number(document.getElementById('set-trial-minutes').value || 15),
+        sukiEnabled: document.getElementById('set-suki-enabled').checked,
+        sukiTargetStamps: Number(document.getElementById('set-suki-target').value || 5),
+        sukiRewardMinutes: Number(document.getElementById('set-suki-reward-mins').value || 120),
+        sukiMinPricePhp: Number(document.getElementById('set-suki-min-price').value || 5)
       });
-      showAlert('Portal settings & announcement banner saved.');
+      showAlert('Portal settings, Trial, and Suki Stamp Card saved.');
       await refresh();
     } catch (err) {
       showAlert(err.message, true);
@@ -816,6 +925,39 @@
   voucherSearchInput.addEventListener('input', renderVouchers);
   logSearchInput.addEventListener('input', renderLogs);
   logFilterSelect.addEventListener('change', renderLogs);
+  if (msgFilterSelect) {
+    msgFilterSelect.addEventListener('change', () => {
+      if (dashData) renderMessages(dashData.messages || [], Number(dashData.unreadMessageCount || 0), true);
+    });
+  }
+  const messagesListEl = document.getElementById('messages-list');
+  if (messagesListEl) {
+    messagesListEl.addEventListener('input', (e) => {
+      const id = Number(e.target.getAttribute('data-reply-input') || 0);
+      if (id) replyDrafts.set(id, e.target.value);
+    });
+    messagesListEl.addEventListener('submit', async (e) => {
+      const form = e.target.closest('[data-reply-form]');
+      if (!form) return;
+      e.preventDefault();
+      const id = Number(form.getAttribute('data-reply-form') || 0);
+      const input = form.querySelector('[data-reply-input]');
+      const reply = (input ? input.value : '').trim();
+      if (!reply) {
+        showAlert('Please type a reply first.', true);
+        return;
+      }
+      try {
+        await api('/api/admin/feedback/reply', 'POST', { id, reply });
+        replyDrafts.delete(id);
+        if (input) input.blur();
+        showAlert('Reply sent to customer portal!');
+        await refresh();
+      } catch (err) {
+        showAlert(err.message, true);
+      }
+    });
+  }
 
   // Daily Sales Chart range toggle, bar tap detail, and CSV download
   const salesRangeGroup = document.getElementById('sales-range-group');
@@ -965,9 +1107,19 @@
     const revokeCode = e.target.getAttribute('data-revoke-code');
     const deleteCode = e.target.getAttribute('data-delete-code');
     const ackAlertId = e.target.getAttribute('data-ack-alert');
+    const readMsgId = e.target.getAttribute('data-read-msg');
+    const delMsgId = e.target.getAttribute('data-del-msg');
     try {
       if (ackAlertId) {
         await api('/api/admin/alerts/ack', 'POST', { id: Number(ackAlertId) });
+        await refresh();
+      } else if (readMsgId) {
+        await api('/api/admin/feedback/read', 'POST', { id: Number(readMsgId) });
+        await refresh();
+      } else if (delMsgId) {
+        await api('/api/admin/feedback/delete', 'POST', { id: Number(delMsgId) });
+        replyDrafts.delete(Number(delMsgId));
+        showAlert('Deleted message.');
         await refresh();
       } else if (pauseMac) {
         const r = await api('/api/admin/session/pause', 'POST', { clientMac: pauseMac });
@@ -1048,6 +1200,23 @@
   };
   document.getElementById('btn-ack-all-bar').addEventListener('click', ackAllHandler);
   document.getElementById('btn-ack-all-card').addEventListener('click', ackAllHandler);
+
+  document.getElementById('btn-view-messages').addEventListener('click', () => {
+    activateTab('sessions');
+    const card = document.getElementById('messages-card');
+    if (card) card.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  });
+  const readAllMsgsHandler = async () => {
+    try {
+      await api('/api/admin/feedback/read', 'POST', {});
+      showAlert('Marked all customer messages as read.');
+      await refresh();
+    } catch (err) {
+      showAlert(err.message, true);
+    }
+  };
+  document.getElementById('btn-read-all-bar').addEventListener('click', readAllMsgsHandler);
+  document.getElementById('btn-read-all-card').addEventListener('click', readAllMsgsHandler);
 
   try {
     const hashTab = (window.location.hash || '').replace(/^#/, '');
